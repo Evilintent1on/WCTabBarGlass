@@ -11,6 +11,9 @@
 
 static NSString *const WCEnabled = @"com.mjh.wctabbarglass.enabled";
 static NSString *const WCHideLargeText = @"com.mjh.wctabbarglass.hideLargeText";
+static NSString *const WCChatInputEnabled = @"com.mjh.wctabbarglass.chatInput";
+static NSString *const WCChatNavEnabled = @"com.mjh.wctabbarglass.chatNav";
+static NSString *const WCChatTitleEnabled = @"com.mjh.wctabbarglass.chatTitle";
 static char WCStateKey, WCGestureKey, WCBarSnapshotKey, WCCompositedSnapshotKey;
 static NSHashTable<UIView *> *WCBars;
 
@@ -118,19 +121,34 @@ static void WCRefresh(void);
 @implementation WCGlassSettings
 - (instancetype)init { return [self initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"微信底栏玻璃"; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section ? WCGAboutRowCount : WCParameterCount+3;
+    if (section == 2) return WCGAboutRowCount;
+    if (section == 1) return 3;
+    return WCParameterCount+3;
 }
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section ? @"关于与支持" : @"外观"; }
-- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterView() : nil; }
-- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterHeight() : 12; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section == 2 ? @"关于与支持" : (section == 1 ? @"聊天页" : @"外观"); }
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section == 2 ? WCGAboutFooterView() : nil; }
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section == 2 ? WCGAboutFooterHeight() : 12; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    if (index.section) {
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section == 2 ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    if (index.section == 2) {
         cell.textLabel.text = WCGAboutTitle(index.row);
         cell.detailTextLabel.text = WCGAboutSubtitle(index.row);
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        return cell;
+    }
+    if (index.section == 1) {
+        NSArray<NSString *> *titles = @[@"聊天输入框玻璃", @"顶栏按钮玻璃（返回 / 右上角）", @"昵称玻璃"];
+        NSArray<NSString *> *keys = @[WCChatInputEnabled, WCChatNavEnabled, WCChatTitleEnabled];
+        cell.textLabel.text = titles[index.row];
+        UISwitch *toggle = [UISwitch new];
+        toggle.tag = 10 + index.row;
+        id saved = [NSUserDefaults.standardUserDefaults objectForKey:keys[index.row]];
+        toggle.on = saved ? [saved boolValue] : YES;
+        [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = toggle;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
     }
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -161,7 +179,13 @@ static void WCRefresh(void);
     return cell;
 }
 - (void)toggle:(UISwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:sender.tag == 1 ? WCHideLargeText : WCEnabled];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (sender.tag == 0) [defaults setBool:sender.on forKey:WCEnabled];
+    else if (sender.tag == 1) [defaults setBool:sender.on forKey:WCHideLargeText];
+    else if (sender.tag >= 10 && sender.tag <= 12) {
+        NSArray<NSString *> *keys = @[WCChatInputEnabled, WCChatNavEnabled, WCChatTitleEnabled];
+        [defaults setBool:sender.on forKey:keys[sender.tag - 10]];
+    }
     WCRefresh();
 }
 - (void)slider:(UISlider *)sender {
@@ -179,10 +203,13 @@ static void WCRefresh(void);
         [defaults removeObjectForKey:WCHideLargeText];
         [defaults removeObjectForKey:@"com.mjh.wctabbarglass.inset"];
         [defaults removeObjectForKey:@"com.mjh.wctabbarglass.lensWidth"];
+        [defaults removeObjectForKey:WCChatInputEnabled];
+        [defaults removeObjectForKey:WCChatNavEnabled];
+        [defaults removeObjectForKey:WCChatTitleEnabled];
         WCRefresh();
         [tableView reloadData];
     }
-    if (index.section) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
+    if (index.section == 2) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
 }
 @end
 
@@ -406,7 +433,7 @@ static char WCNativeBridgeKey;
     }
     for (UIView *view in host.subviews) {
         if (view == self.bar) continue;
-        if (view == host.backgroundContentView || [view isKindOfClass:NSClassFromString(@"MMMainTabBarItemView")] ||
+        if (([host respondsToSelector:@selector(backgroundContentView)] && view == host.backgroundContentView) || [view isKindOfClass:NSClassFromString(@"MMMainTabBarItemView")] ||
             (view.class == UIView.class && view.frame.size.width == host.bounds.size.width && view.frame.size.height <= 1)) {
             if (![self.hidden objectForKey:view]) [self.hidden setObject:@(view.hidden) forKey:view];
             if (!view.hidden) view.hidden = YES;
@@ -441,6 +468,8 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
             host.backgroundColor = bridge.background;
             objc_setAssociatedObject(host,&WCNativeBridgeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        // 8.0.79 hosts lack the item-model API entirely; let the plate path try.
+        if (!bridge && ![host respondsToSelector:@selector(itemViewAtIndex:)]) return NO;
         return YES;
     }
     WCBarSnapshotContext *snapshot = objc_getAssociatedObject(host,&WCBarSnapshotKey);
@@ -748,10 +777,11 @@ static void WCLayout(UIView *bar) {
     WCGlassState *state = objc_getAssociatedObject(bar, &WCStateKey);
     if (state.updating) return;
     BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
+    // 8.0.79 adaptation: backgroundContentView is an 8.0.80-only structure.
+    // Require only the item-model API; background hiding below is guarded.
     if (custom && (![custom respondsToSelector:@selector(items)] ||
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
-                   ![custom respondsToSelector:@selector(selectedIndex)] ||
-                   ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
+                   ![custom respondsToSelector:@selector(selectedIndex)])) enabled = NO;
     if (custom && WCGSystemLayout(custom,enabled)) return;
     if (!enabled) {
         if (!state) return;
@@ -848,12 +878,19 @@ static void WCLayout(UIView *bar) {
         for (UIView *view in bar.subviews) {
             if ([NSStringFromClass(view.class) isEqualToString:itemClass]) hasItems = YES;
         }
+        UIView *customBG = (custom && [custom respondsToSelector:@selector(backgroundContentView)]) ? custom.backgroundContentView : nil;
+        UIView *mmBG = nil;
+        if (system && [system respondsToSelector:@selector(backgroundView)]) {
+            UIView *candidate = ((UIView *(*)(id, SEL))objc_msgSend)(system, @selector(backgroundView));
+            if ([candidate isKindOfClass:UIView.class] && candidate.superview == bar) mmBG = candidate;
+        }
         for (UIView *view in bar.subviews) {
             NSString *name = NSStringFromClass(view.class);
             // MMTabBar's plain UIView snapshot contains item images plus its own backdrop/divider.
             if (snapshot && !custom && view != state.plate && ![view isKindOfClass:UIImageView.class])
                 WCHideDecoration(state,view);
-            if (custom && (view == custom.backgroundContentView ||
+            if (mmBG && view == mmBG) WCHideDecoration(state,view);
+            if (custom && (view == customBG ||
                 (view.class == UIView.class && CGRectGetWidth(view.frame) == barWidth &&
                  CGRectGetMinY(view.frame) == 0 && CGRectGetHeight(view.frame) <= 1)))
                 WCHideDecoration(state,view);
@@ -1063,7 +1100,329 @@ static void WCLayout(UIView *bar) {
     }];
     state.updating = NO;
 }
-static void WCRefresh(void) { for (UIView *bar in WCBars.allObjects) WCLayout(bar); }
+#pragma mark - Chat page glass (fork addition, 8.0.79)
+
+// Chat-page pieces follow XHSNative's plateOn pattern: a plate stored as an
+// associated object on an owner view, re-inserted directly below its target on
+// every layout pass and hidden whenever its frame is empty. The plate itself
+// uses the same recipe as the tab bar: fraction-driven blur + tint + rim art.
+
+static NSHashTable<UIView *> *WCGChatHosts;
+
+static BOOL WCGChatMasterOn(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
+}
+static BOOL WCGChatFeatureOn(NSString *key) {
+    if (!WCGChatMasterOn()) return NO;
+    id saved = [NSUserDefaults.standardUserDefaults objectForKey:key];
+    return saved ? [saved boolValue] : YES;
+}
+static void WCGRegisterChatHost(UIView *host) {
+    if (!host) return;
+    if (!WCGChatHosts) WCGChatHosts = [NSHashTable weakObjectsHashTable];
+    [WCGChatHosts addObject:host];
+}
+
+@interface WCGChatPlate : UIView
+@property(nonatomic,strong) UIVisualEffectView *blur;
+@property(nonatomic,strong) UIView *fill;
+@property(nonatomic,strong) UIImageView *rim;
+@property(nonatomic,strong) UIViewPropertyAnimator *blurAnimator;
+- (void)refresh;
+@end
+@implementation WCGChatPlate
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.userInteractionEnabled = NO;
+        self.accessibilityElementsHidden = YES;
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.12;
+        self.layer.shadowRadius = 10;
+        self.layer.shadowOffset = CGSizeMake(0, 3);
+        _blur = [[UIVisualEffectView alloc] initWithEffect:nil];
+        _blur.userInteractionEnabled = NO;
+        _blur.clipsToBounds = YES;
+        _blur.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_blur];
+        _fill = [UIView new];
+        _fill.userInteractionEnabled = NO;
+        [self addSubview:_fill];
+        _rim = WCArtwork(WCRimStart, WCRimEnd, 32);
+        _rim.userInteractionEnabled = NO;
+        [self addSubview:_rim];
+    }
+    return self;
+}
+- (void)dealloc { WCStopBlurAnimator(self.blurAnimator); }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat radius = CGRectGetHeight(self.bounds) * 0.5;
+    self.blur.frame = self.bounds;
+    self.blur.layer.cornerRadius = radius;
+    self.fill.frame = self.bounds;
+    self.fill.layer.cornerRadius = radius;
+    self.rim.frame = CGRectInset(self.bounds, -2, -2);
+    self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:radius].CGPath;
+}
+- (void)refresh {
+    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
+    CGFloat opacity = solid ? 1 : 1 - WCValue(WCTransparency);
+    CGFloat fraction = WCValue(WCBlur) * opacity;
+    if (!self.blurAnimator || self.blurAnimator.state != UIViewAnimatingStateActive) {
+        WCStopBlurAnimator(self.blurAnimator);
+        UIVisualEffectView *blurView = self.blur;
+        blurView.effect = nil;
+        UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
+            blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        }];
+        animator.pausesOnCompletion = YES;
+        [animator pauseAnimation];
+        self.blurAnimator = animator;
+    }
+    if (self.blurAnimator.fractionComplete != fraction) self.blurAnimator.fractionComplete = fraction;
+    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+    UIColor *neutral = [UIColor colorWithWhite:dark ? 0.12 : 1 alpha:1];
+    self.fill.backgroundColor = [neutral colorWithAlphaComponent:solid ? 1 : opacity * opacity];
+    self.rim.alpha = opacity;
+    self.blur.hidden = solid || fraction == 0;
+}
+- (void)traitCollectionDidChange:(UITraitCollection *)previous {
+    [super traitCollectionDidChange:previous];
+    [self refresh];
+}
+@end
+
+static char WCGInputPlateKey, WCGBackPlateKey, WCGTitlePlateKey, WCGRightPlateKey;
+
+static WCGChatPlate *WCGPlateOn(UIView *owner, const void *key, UIView *below, CGRect frame) {
+    WCGChatPlate *plate = objc_getAssociatedObject(owner, key);
+    if (!plate) {
+        plate = [[WCGChatPlate alloc] initWithFrame:frame];
+        objc_setAssociatedObject(owner, key, plate, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    BOOL empty = CGRectIsEmpty(frame) || !below || !below.superview;
+    if (plate.hidden != empty) plate.hidden = empty;
+    if (empty) return plate;
+    UIView *parent = below.superview;
+    NSArray<UIView *> *siblings = parent.subviews;
+    NSUInteger index = [siblings indexOfObjectIdenticalTo:below];
+    if (plate.superview != parent || index == 0 || siblings[index - 1] != plate)
+        [parent insertSubview:plate belowSubview:below];
+    if (!CGRectEqualToRect(plate.frame, frame)) plate.frame = frame;
+    [plate refresh];
+    return plate;
+}
+static void WCGHidePlate(UIView *owner, const void *key) {
+    WCGChatPlate *plate = objc_getAssociatedObject(owner, key);
+    if (plate && !plate.hidden) plate.hidden = YES;
+}
+
+@interface WCGInputState : NSObject
+@property(nonatomic,strong) NSMapTable<UIView *, NSNumber *> *hidden;
+@property(nonatomic,strong) UIColor *toolColor;
+@property(nonatomic) BOOL colorRecorded;
+@end
+@implementation WCGInputState
+@end
+static char WCGInputStateKey;
+
+static void WCGLayoutChatInput(UIView *tool) {
+    WCGRegisterChatHost(tool);
+    WCGInputState *state = objc_getAssociatedObject(tool, &WCGInputStateKey);
+    UIView *bar = nil;
+    Ivar ivar = class_getInstanceVariable(tool.class, "_toolView");
+    if (ivar) {
+        id candidate = object_getIvar(tool, ivar);
+        if ([candidate isKindOfClass:UIView.class]) bar = candidate;
+    }
+    if (!WCGChatFeatureOn(WCChatInputEnabled) || !bar || CGRectIsEmpty(bar.frame)) {
+        if (state) {
+            for (UIView *view in state.hidden) view.hidden = [state.hidden objectForKey:view].boolValue;
+            [state.hidden removeAllObjects];
+            if (state.colorRecorded) { bar.backgroundColor = state.toolColor; state.colorRecorded = NO; }
+        }
+        WCGHidePlate(tool, &WCGInputPlateKey);
+        return;
+    }
+    if (!state) {
+        state = [WCGInputState new];
+        state.hidden = [NSMapTable weakToStrongObjectsMapTable];
+        objc_setAssociatedObject(tool, &WCGInputStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    for (UIView *view in bar.subviews) {
+        BOOL backdrop = (view.class == UIView.class || [view isKindOfClass:UIVisualEffectView.class]) &&
+                        CGRectEqualToRect(CGRectIntegral(view.frame), CGRectIntegral(bar.bounds));
+        if (backdrop) {
+            if (![state.hidden objectForKey:view]) [state.hidden setObject:@(view.hidden) forKey:view];
+            if (!view.hidden) view.hidden = YES;
+        }
+    }
+    if (!state.colorRecorded) { state.toolColor = bar.backgroundColor; state.colorRecorded = YES; }
+    if (bar.backgroundColor) bar.backgroundColor = UIColor.clearColor;
+    WCGPlateOn(tool, &WCGInputPlateKey, bar, CGRectInset(bar.frame, 10, 5));
+}
+
+@interface WCGNavState : NSObject
+@property(nonatomic,strong) NSMapTable<UIView *, NSNumber *> *hidden;
+@property(nonatomic) BOOL applied;
+@property(nonatomic) BOOL blurHiddenRecorded;
+@property(nonatomic) BOOL blurHiddenOriginal;
+@end
+@implementation WCGNavState
+@end
+static char WCGNavStateKey;
+
+@interface WCGNavBarCompat : UINavigationBar
+@property(nonatomic) BOOL customBlurEffectHidden;
+@property(nonatomic,strong) UIView *effectSubview;
+- (UIViewController *)currentViewController;
+- (UIView *)navigationContentView;
+@end
+
+static BOOL WCGBarIsChat(UIView *bar) {
+    Class chatClass = NSClassFromString(@"BaseMsgContentViewController");
+    if (!chatClass) return NO;
+    UIViewController *controller = nil;
+    if ([bar respondsToSelector:@selector(currentViewController)])
+        controller = ((WCGNavBarCompat *)bar).currentViewController;
+    if (![controller isKindOfClass:UIViewController.class]) {
+        controller = nil;
+        for (UIResponder *responder = bar.nextResponder; responder; responder = responder.nextResponder)
+            if ([responder isKindOfClass:UIViewController.class]) { controller = (UIViewController *)responder; break; }
+    }
+    return [controller isKindOfClass:chatClass];
+}
+
+static UIView *WCGDirectChild(UIView *ancestor, UIView *view) {
+    UIView *child = view;
+    while (child && child.superview && child.superview != ancestor) child = child.superview;
+    return (child && child.superview == ancestor) ? child : nil;
+}
+
+static void WCGCollectControls(UIView *view, NSMutableArray<UIView *> *buttons, NSMutableArray<UILabel *> *labels) {
+    for (UIView *child in view.subviews) {
+        if (child.hidden || child.alpha < 0.01 || CGRectIsEmpty(child.frame)) continue;
+        if ([child isKindOfClass:UIControl.class]) { [buttons addObject:child]; continue; }
+        if ([child isKindOfClass:UILabel.class]) [labels addObject:(UILabel *)child];
+        WCGCollectControls(child, buttons, labels);
+    }
+}
+
+static void WCGLayoutChatNav(UIView *barView) {
+    WCGRegisterChatHost(barView);
+    UINavigationBar *bar = (UINavigationBar *)barView;
+    WCGNavState *state = objc_getAssociatedObject(bar, &WCGNavStateKey);
+    BOOL chat = WCGBarIsChat(bar);
+    BOOL navOn = chat && WCGChatFeatureOn(WCChatNavEnabled);
+    BOOL titleOn = chat && WCGChatFeatureOn(WCChatTitleEnabled);
+    if (!navOn && !titleOn) {
+        if (state && state.applied) {
+            for (UIView *view in state.hidden) view.hidden = [state.hidden objectForKey:view].boolValue;
+            [state.hidden removeAllObjects];
+            if (state.blurHiddenRecorded && [bar respondsToSelector:@selector(setCustomBlurEffectHidden:)])
+                ((WCGNavBarCompat *)bar).customBlurEffectHidden = state.blurHiddenOriginal;
+            state.applied = NO;
+        }
+        WCGHidePlate(bar, &WCGBackPlateKey);
+        WCGHidePlate(bar, &WCGTitlePlateKey);
+        WCGHidePlate(bar, &WCGRightPlateKey);
+        return;
+    }
+    if (!state) {
+        state = [WCGNavState new];
+        state.hidden = [NSMapTable weakToStrongObjectsMapTable];
+        objc_setAssociatedObject(bar, &WCGNavStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if (!state.applied) {
+        state.applied = YES;
+        if ([bar respondsToSelector:@selector(customBlurEffectHidden)] && [bar respondsToSelector:@selector(setCustomBlurEffectHidden:)]) {
+            state.blurHiddenOriginal = ((WCGNavBarCompat *)bar).customBlurEffectHidden;
+            state.blurHiddenRecorded = YES;
+            ((WCGNavBarCompat *)bar).customBlurEffectHidden = YES;
+        }
+        NSMutableArray<UIView *> *backdrops = [NSMutableArray array];
+        if ([bar respondsToSelector:@selector(effectSubview)]) {
+            UIView *effect = ((WCGNavBarCompat *)bar).effectSubview;
+            if ([effect isKindOfClass:UIView.class]) [backdrops addObject:effect];
+        }
+        for (UIView *view in bar.subviews)
+            if ([NSStringFromClass(view.class) isEqualToString:@"_UIBarBackground"]) [backdrops addObject:view];
+        for (UIView *view in backdrops) {
+            if (![state.hidden objectForKey:view]) [state.hidden setObject:@(view.hidden) forKey:view];
+            if (!view.hidden) view.hidden = YES;
+        }
+    }
+    UIView *content = nil;
+    if ([bar respondsToSelector:@selector(navigationContentView)]) content = ((WCGNavBarCompat *)bar).navigationContentView;
+    if (![content isKindOfClass:UIView.class]) {
+        content = nil;
+        for (UIView *view in bar.subviews)
+            if ([NSStringFromClass(view.class) isEqualToString:@"_UINavigationBarContentView"]) { content = view; break; }
+    }
+    if (!content || CGRectIsEmpty(content.bounds)) {
+        WCGHidePlate(bar, &WCGBackPlateKey);
+        WCGHidePlate(bar, &WCGTitlePlateKey);
+        WCGHidePlate(bar, &WCGRightPlateKey);
+        return;
+    }
+    NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    WCGCollectControls(content, buttons, labels);
+    CGFloat width = CGRectGetWidth(content.bounds);
+    UIView *back = nil;
+    CGRect backFrame = CGRectNull;
+    UIView *rightmost = nil;
+    CGRect rightUnion = CGRectNull;
+    for (UIView *button in buttons) {
+        CGRect frame = [content convertRect:button.bounds fromView:button];
+        CGFloat midX = CGRectGetMidX(frame);
+        if (midX < width * 0.3) {
+            if (!back || CGRectGetMinX(frame) < CGRectGetMinX(backFrame)) { back = button; backFrame = frame; }
+        } else if (midX > width * 0.65) {
+            rightUnion = CGRectIsNull(rightUnion) ? frame : CGRectUnion(rightUnion, frame);
+            if (!rightmost || CGRectGetMaxX(frame) > CGRectGetMaxX([content convertRect:rightmost.bounds fromView:rightmost])) rightmost = button;
+        }
+    }
+    if (navOn && back) {
+        UIView *below = WCGDirectChild(content, back);
+        if (below) WCGPlateOn(bar, &WCGBackPlateKey, below, CGRectInset(backFrame, -9, -5));
+        else WCGHidePlate(bar, &WCGBackPlateKey);
+    } else WCGHidePlate(bar, &WCGBackPlateKey);
+    if (navOn && rightmost && !CGRectIsNull(rightUnion)) {
+        UIView *below = WCGDirectChild(content, rightmost);
+        if (below) WCGPlateOn(bar, &WCGRightPlateKey, below, CGRectInset(rightUnion, -9, -5));
+        else WCGHidePlate(bar, &WCGRightPlateKey);
+    } else WCGHidePlate(bar, &WCGRightPlateKey);
+    UIView *title = nil;
+    UIView *titleView = bar.topItem.titleView;
+    if ([titleView isKindOfClass:UIView.class] && [titleView isDescendantOfView:content] && !titleView.hidden && titleView.alpha >= 0.01 && !CGRectIsEmpty(titleView.frame)) title = titleView;
+    if (!title) {
+        CGFloat centerX = width / 2;
+        CGFloat bestDistance = CGFLOAT_MAX;
+        for (UILabel *label in labels) {
+            if (!label.text.length) continue;
+            CGRect frame = [content convertRect:label.bounds fromView:label];
+            CGFloat midX = CGRectGetMidX(frame);
+            if (midX <= width * 0.3 || midX >= width * 0.7) continue;
+            CGFloat distance = fabs(midX - centerX);
+            if (distance < bestDistance) { bestDistance = distance; title = label; }
+        }
+    }
+    if (titleOn && title) {
+        UIView *below = WCGDirectChild(content, title);
+        CGRect frame = [content convertRect:title.bounds fromView:title];
+        if (below) WCGPlateOn(bar, &WCGTitlePlateKey, below, CGRectInset(frame, -12, -4));
+        else WCGHidePlate(bar, &WCGTitlePlateKey);
+    } else WCGHidePlate(bar, &WCGTitlePlateKey);
+}
+
+static void WCRefresh(void) {
+    for (UIView *bar in WCBars.allObjects) WCLayout(bar);
+    for (UIView *host in WCGChatHosts.allObjects) {
+        if ([host isKindOfClass:NSClassFromString(@"MMInputToolView")]) WCGLayoutChatInput(host);
+        else if ([host isKindOfClass:NSClassFromString(@"MMUINavigationBar")]) WCGLayoutChatNav(host);
+    }
+}
 static void WCRefreshAfterActivation(void) {
     for (UIView *bar in WCBars.allObjects) {
         WCGlassState *state = objc_getAssociatedObject(bar,&WCStateKey);
@@ -1333,6 +1692,14 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
     return WCPrepareBarSnapshot(%orig, (UIView *)self);
 }
+%end
+
+%hook MMInputToolView
+- (void)layoutSubviews { %orig; WCGLayoutChatInput((UIView *)self); }
+%end
+
+%hook MMUINavigationBar
+- (void)layoutSubviews { %orig; WCGLayoutChatNav((UIView *)self); }
 %end
 
 static BOOL WCRegisterSettings(void) {
