@@ -385,8 +385,12 @@ static char WCNativeBridgeKey;
         [self.host setNeedsLayout];
         return;
     }
-    UIView *button = [self.host itemViewAtIndex:index];
-    if (button) [self.host onItemViewTouchUpInside:button];
+    if ([self.host respondsToSelector:@selector(itemViewAtIndex:)] && [self.host respondsToSelector:@selector(onItemViewTouchUpInside:)]) {
+        UIView *button = [self.host itemViewAtIndex:index];
+        if (button) [self.host onItemViewTouchUpInside:button];
+    } else if ([self.host respondsToSelector:@selector(setSelectedIndex:)]) {
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(self.host, @selector(setSelectedIndex:), index);
+    }
     [self.host setNeedsLayout];
 }
 - (void)refresh {
@@ -398,7 +402,7 @@ static char WCNativeBridgeKey;
     CGFloat maxIconDim = hideTitles ? WCGMaxLargeIconDimension : WCGMaxTabIconDimension;
     NSMapTable<UIImage *,UIImage *> *iconCache = hideTitles ? self.scaledLargeIcons : self.scaledIcons;
     if (host.selectedIndex < items.count) {
-        UIColor *green = WCGHostTitleColor([host itemViewAtIndex:host.selectedIndex]);
+        UIColor *green = [host respondsToSelector:@selector(itemViewAtIndex:)] ? WCGHostTitleColor([host itemViewAtIndex:host.selectedIndex]) : nil;
         if (!green) green = [UIColor colorWithRed:7/255.0 green:193/255.0 blue:96/255.0 alpha:1];
         if (![self.bar.tintColor isEqual:green]) self.bar.tintColor = green;
     }
@@ -455,8 +459,9 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     BOOL isIOS26 = NO;
     if (@available(iOS 26.0, *)) isIOS26 = YES;
     if (!isIOS26) return NO;
-    BOOL ready = enabled && [host respondsToSelector:@selector(itemViewAtIndex:)] &&
-                 [host respondsToSelector:@selector(onItemViewTouchUpInside:)] &&
+    // 8.0.79 hosts may lack itemViewAtIndex:/onItemViewTouchUpInside:;
+    // selection forwarding and tint lookup fall back gracefully below.
+    BOOL ready = enabled &&
                  host.items.count > 0 && host.items.count <= 5 &&
                  host.tabBarItemCount == (NSInteger)host.items.count &&
                  host.selectedIndex < host.items.count && !CGRectIsEmpty(host.bounds);
@@ -509,6 +514,136 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     } else {
         [bridge refresh];
     }
+    bridge.refreshing = NO;
+    return YES;
+}
+
+// 8.0.79's main bar is MMTabBar, a real UITabBar: give it the same native
+// bridge treatment the 8.0.80 WCTabBarView host gets above. The bridge mirrors
+// the host's items into a WCGNativeTabBar overlay, hides the host's own
+// backgroundView and item views, and forwards selection through selectIndex:.
+static char WCGMMBridgeKey;
+@interface WCGMMBridge : NSObject <UITabBarDelegate>
+@property(nonatomic,weak) UITabBar *host;
+@property(nonatomic,strong) WCGNativeTabBar *bar;
+@property(nonatomic,strong) NSMapTable<UIView *,NSNumber *> *hidden;
+@property(nonatomic,strong) NSMapTable<UIImage *,UIImage *> *scaledIcons;
+@property(nonatomic,strong) NSMapTable<UIImage *,UIImage *> *scaledLargeIcons;
+@property(nonatomic,strong) UIColor *background;
+@property(nonatomic) BOOL refreshing;
+@end
+@implementation WCGMMBridge
+- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+    NSUInteger index = [tabBar.items indexOfObjectIdenticalTo:item];
+    UITabBar *host = self.host;
+    if (!host || index >= host.items.count || !host.items[index].enabled) { [host setNeedsLayout]; return; }
+    if ([host respondsToSelector:@selector(selectIndex:)]) {
+        ((void (*)(id, SEL, long long))objc_msgSend)(host, @selector(selectIndex:), (long long)index);
+    } else if (host.selectedItem != item) {
+        host.selectedItem = item;
+        if ([host.delegate respondsToSelector:@selector(tabBar:didSelectItem:)]) [host.delegate tabBar:host didSelectItem:item];
+    }
+    [host setNeedsLayout];
+}
+- (void)refresh {
+    UITabBar *host = self.host;
+    NSArray<UITabBarItem *> *items = host.items;
+    if (!self.scaledIcons) self.scaledIcons = [NSMapTable weakToStrongObjectsMapTable];
+    if (!self.scaledLargeIcons) self.scaledLargeIcons = [NSMapTable weakToStrongObjectsMapTable];
+    BOOL hideTitles = [NSUserDefaults.standardUserDefaults boolForKey:WCHideLargeText];
+    CGFloat maxIconDim = hideTitles ? WCGMaxLargeIconDimension : WCGMaxTabIconDimension;
+    NSMapTable<UIImage *,UIImage *> *iconCache = hideTitles ? self.scaledLargeIcons : self.scaledIcons;
+    NSUInteger selected = [items indexOfObjectIdenticalTo:host.selectedItem];
+    if (selected < items.count && [host respondsToSelector:@selector(tabBarItemViewAtIndex:)]) {
+        UIView *itemView = ((UIView *(*)(id, SEL, long long))objc_msgSend)(host, @selector(tabBarItemViewAtIndex:), (long long)selected);
+        UIColor *green = WCGHostTitleColor(itemView);
+        if (!green) green = [UIColor colorWithRed:7/255.0 green:193/255.0 blue:96/255.0 alpha:1];
+        if (![self.bar.tintColor isEqual:green]) self.bar.tintColor = green;
+    }
+    [self.bar applyParameters];
+    BOOL rebuild = self.bar.items.count != items.count;
+    NSMutableArray *copies = rebuild ? [NSMutableArray array] : nil;
+    for (NSUInteger i = 0; i < items.count; i++) {
+        UITabBarItem *source = items[i];
+        UITabBarItem *item = rebuild ? [UITabBarItem new] : self.bar.items[i];
+        NSString *targetTitle = hideTitles ? nil : source.title;
+        UIImage *image = WCGNormalizeTabIcon(source.image, maxIconDim, iconCache);
+        UIImage *selectedImage = WCGNormalizeTabIcon(source.selectedImage, maxIconDim, iconCache);
+        if (item.title != targetTitle && ![item.title isEqualToString:targetTitle]) item.title = targetTitle;
+        NSString *spokenTitle = source.accessibilityLabel ?: source.title;
+        if (item.accessibilityLabel != spokenTitle && ![item.accessibilityLabel isEqualToString:spokenTitle])
+            item.accessibilityLabel = spokenTitle;
+        if (item.image != image) item.image = image;
+        if (item.selectedImage != selectedImage) item.selectedImage = selectedImage;
+        if (item.badgeValue != source.badgeValue && ![item.badgeValue isEqualToString:source.badgeValue]) item.badgeValue = source.badgeValue;
+        if (item.enabled != source.enabled) item.enabled = source.enabled;
+        [copies addObject:item];
+    }
+    if (rebuild) [self.bar setItems:copies animated:NO];
+    if (selected < items.count && self.bar.selectedItem != self.bar.items[selected])
+        self.bar.selectedItem = self.bar.items[selected];
+    if ([host respondsToSelector:@selector(backgroundView)]) {
+        UIView *bg = ((UIView *(*)(id, SEL))objc_msgSend)(host, @selector(backgroundView));
+        if ([bg isKindOfClass:UIView.class]) {
+            if (![self.hidden objectForKey:bg]) [self.hidden setObject:@(bg.hidden) forKey:bg];
+            if (!bg.hidden) bg.hidden = YES;
+        }
+    }
+    if ([host respondsToSelector:@selector(tabBarItemViews)]) {
+        NSArray *views = ((NSArray *(*)(id, SEL))objc_msgSend)(host, @selector(tabBarItemViews));
+        for (UIView *view in views) {
+            if (![view isKindOfClass:UIView.class]) continue;
+            if (![self.hidden objectForKey:view]) [self.hidden setObject:@(view.hidden) forKey:view];
+            if (!view.hidden) view.hidden = YES;
+        }
+    }
+    if (host.subviews.lastObject != self.bar) [host bringSubviewToFront:self.bar];
+}
+@end
+
+static BOOL WCGSystemLayoutMM(UITabBar *host, BOOL enabled) {
+    BOOL isIOS26 = NO;
+    if (@available(iOS 26.0, *)) isIOS26 = YES;
+    if (!isIOS26) return NO;
+    WCGMMBridge *bridge = objc_getAssociatedObject(host, &WCGMMBridgeKey);
+    if (bridge.refreshing) return YES;
+    BOOL ready = enabled && host.items.count > 0 && host.items.count <= 5 && !CGRectIsEmpty(host.bounds);
+    if (!ready) {
+        if (bridge) {
+            bridge.refreshing = YES;
+            [bridge.bar removeFromSuperview];
+            for (UIView *view in bridge.hidden) view.hidden = [bridge.hidden objectForKey:view].boolValue;
+            host.backgroundColor = bridge.background;
+            objc_setAssociatedObject(host, &WCGMMBridgeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            return YES;
+        }
+        return NO;
+    }
+    WCBarSnapshotContext *snapshot = objc_getAssociatedObject(host, &WCBarSnapshotKey);
+    if (!host.window && !snapshot) return YES;
+    BOOL firstLayout = !bridge;
+    UIEdgeInsets layoutInsets = snapshot ? snapshot.insets : WCGBarInsets(host.safeAreaInsets, host.window);
+    CGRect targetFrame = WCGSystemBarFrame(host.bounds, layoutInsets);
+    if (!bridge) {
+        bridge = [WCGMMBridge new];
+        bridge.refreshing = YES;
+        bridge.host = host;
+        bridge.background = host.backgroundColor;
+        bridge.hidden = [NSMapTable weakToStrongObjectsMapTable];
+        bridge.bar = [[WCGNativeTabBar alloc] initWithFrame:targetFrame];
+        bridge.bar.delegate = bridge;
+        bridge.bar.backgroundColor = UIColor.clearColor;
+        objc_setAssociatedObject(host, &WCGMMBridgeKey, bridge, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        host.backgroundColor = UIColor.clearColor;
+        // If the plate path rendered first (items not ready yet), hide its
+        // plate so the two capsules do not stack.
+        WCGlassState *plateState = objc_getAssociatedObject(host, &WCStateKey);
+        if (plateState) { plateState.plate.hidden = YES; plateState.wash.hidden = YES; }
+    }
+    bridge.refreshing = YES;
+    bridge.bar.frame = targetFrame;
+    if (firstLayout) [host addSubview:bridge.bar];
+    [bridge refresh];
     bridge.refreshing = NO;
     return YES;
 }
@@ -783,6 +918,7 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
                    ![custom respondsToSelector:@selector(selectedIndex)])) enabled = NO;
     if (custom && WCGSystemLayout(custom,enabled)) return;
+    if (system && WCGSystemLayoutMM(system,enabled)) return;
     if (!enabled) {
         if (!state) return;
         state.updating = YES;
@@ -1182,7 +1318,7 @@ static void WCGRegisterChatHost(UIView *host) {
     if (self.blurAnimator.fractionComplete != fraction) self.blurAnimator.fractionComplete = fraction;
     BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
     UIColor *neutral = [UIColor colorWithWhite:dark ? 0.12 : 1 alpha:1];
-    self.fill.backgroundColor = [neutral colorWithAlphaComponent:solid ? 1 : opacity * opacity];
+    self.fill.backgroundColor = [neutral colorWithAlphaComponent:solid ? 1 : opacity];
     self.rim.alpha = opacity;
     self.blur.hidden = solid || fraction == 0;
 }
@@ -1235,7 +1371,22 @@ static void WCGLayoutChatInput(UIView *tool) {
         id candidate = object_getIvar(tool, ivar);
         if ([candidate isKindOfClass:UIView.class]) bar = candidate;
     }
-    if (!WCGChatFeatureOn(WCChatInputEnabled) || !bar || CGRectIsEmpty(bar.frame)) {
+    // On 8.0.79 _toolView can span the whole input area; the visible strip is
+    // the union of the text view and the tool buttons, so size the plate to it.
+    CGRect strip = CGRectNull;
+    if (bar) {
+        for (NSString *name in @[@"_textView", @"_inputModeChangeButton", @"_expressionButton", @"_attachmentButton", @"_recordButton", @"_sendButton", @"_fullScreenButton"]) {
+            Ivar field = class_getInstanceVariable(tool.class, name.UTF8String);
+            if (!field) continue;
+            id candidate = object_getIvar(tool, field);
+            if (![candidate isKindOfClass:UIView.class]) continue;
+            UIView *part = candidate;
+            if (part.hidden || part.alpha < 0.01 || CGRectIsEmpty(part.frame) || !part.superview) continue;
+            CGRect frame = [tool convertRect:part.bounds fromView:part];
+            strip = CGRectIsNull(strip) ? frame : CGRectUnion(strip, frame);
+        }
+    }
+    if (!WCGChatFeatureOn(WCChatInputEnabled) || !bar || CGRectIsNull(strip)) {
         if (state) {
             for (UIView *view in state.hidden) view.hidden = [state.hidden objectForKey:view].boolValue;
             [state.hidden removeAllObjects];
@@ -1249,9 +1400,10 @@ static void WCGLayoutChatInput(UIView *tool) {
         state.hidden = [NSMapTable weakToStrongObjectsMapTable];
         objc_setAssociatedObject(tool, &WCGInputStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+    CGRect stripInBar = [bar convertRect:strip fromView:tool];
     for (UIView *view in bar.subviews) {
         BOOL backdrop = (view.class == UIView.class || [view isKindOfClass:UIVisualEffectView.class]) &&
-                        CGRectEqualToRect(CGRectIntegral(view.frame), CGRectIntegral(bar.bounds));
+                        CGRectContainsRect(CGRectInset(view.frame, -1, -1), stripInBar);
         if (backdrop) {
             if (![state.hidden objectForKey:view]) [state.hidden setObject:@(view.hidden) forKey:view];
             if (!view.hidden) view.hidden = YES;
@@ -1259,9 +1411,8 @@ static void WCGLayoutChatInput(UIView *tool) {
     }
     if (!state.colorRecorded) { state.toolColor = bar.backgroundColor; state.colorRecorded = YES; }
     if (bar.backgroundColor) bar.backgroundColor = UIColor.clearColor;
-    WCGPlateOn(tool, &WCGInputPlateKey, bar, CGRectInset(bar.frame, 10, 5));
+    WCGPlateOn(tool, &WCGInputPlateKey, bar, CGRectInset(strip, -8, -6));
 }
-
 @interface WCGNavState : NSObject
 @property(nonatomic,strong) NSMapTable<UIView *, NSNumber *> *hidden;
 @property(nonatomic) BOOL applied;
@@ -1302,7 +1453,8 @@ static UIView *WCGDirectChild(UIView *ancestor, UIView *view) {
 static void WCGCollectControls(UIView *view, NSMutableArray<UIView *> *buttons, NSMutableArray<UILabel *> *labels) {
     for (UIView *child in view.subviews) {
         if (child.hidden || child.alpha < 0.01 || CGRectIsEmpty(child.frame)) continue;
-        if ([child isKindOfClass:UIControl.class]) { [buttons addObject:child]; continue; }
+        if ([child isKindOfClass:UIControl.class] ||
+            [NSStringFromClass(child.class) rangeOfString:@"Button" options:NSCaseInsensitiveSearch].location != NSNotFound) { [buttons addObject:child]; continue; }
         if ([child isKindOfClass:UILabel.class]) [labels addObject:(UILabel *)child];
         WCGCollectControls(child, buttons, labels);
     }
@@ -1352,14 +1504,10 @@ static void WCGLayoutChatNav(UIView *barView) {
             if (!view.hidden) view.hidden = YES;
         }
     }
-    UIView *content = nil;
-    if ([bar respondsToSelector:@selector(navigationContentView)]) content = ((WCGNavBarCompat *)bar).navigationContentView;
-    if (![content isKindOfClass:UIView.class]) {
-        content = nil;
-        for (UIView *view in bar.subviews)
-            if ([NSStringFromClass(view.class) isEqualToString:@"_UINavigationBarContentView"]) { content = view; break; }
-    }
-    if (!content || CGRectIsEmpty(content.bounds)) {
+    // Scan the whole bar: on 8.0.79 some chat buttons (e.g. the "..." more
+    // button) live outside the navigation content view.
+    UIView *content = bar;
+    if (CGRectIsEmpty(content.bounds)) {
         WCGHidePlate(bar, &WCGBackPlateKey);
         WCGHidePlate(bar, &WCGTitlePlateKey);
         WCGHidePlate(bar, &WCGRightPlateKey);
@@ -1394,8 +1542,27 @@ static void WCGLayoutChatNav(UIView *barView) {
         else WCGHidePlate(bar, &WCGRightPlateKey);
     } else WCGHidePlate(bar, &WCGRightPlateKey);
     UIView *title = nil;
+    CGRect titleFrame = CGRectNull;
     UIView *titleView = bar.topItem.titleView;
-    if ([titleView isKindOfClass:UIView.class] && [titleView isDescendantOfView:content] && !titleView.hidden && titleView.alpha >= 0.01 && !CGRectIsEmpty(titleView.frame)) title = titleView;
+    if ([titleView isKindOfClass:UIView.class] && [titleView isDescendantOfView:content] && !titleView.hidden && titleView.alpha >= 0.01 && !CGRectIsEmpty(titleView.frame)) {
+        title = titleView;
+        // A custom title view is often wider than the nickname itself; hug the
+        // label inside it when there is one.
+        NSMutableArray<UILabel *> *inner = [NSMutableArray array];
+        NSMutableArray<UIView *> *unused = [NSMutableArray array];
+        WCGCollectControls(titleView, unused, inner);
+        for (UILabel *label in inner) {
+            if (!label.text.length) continue;
+            title = label;
+            titleFrame = [content convertRect:label.bounds fromView:label];
+            if (CGRectGetWidth(titleFrame) > 200 && label.font) {
+                CGSize text = [label.text sizeWithAttributes:@{NSFontAttributeName: label.font}];
+                titleFrame = CGRectMake(CGRectGetMidX(titleFrame) - text.width / 2, CGRectGetMinY(titleFrame), text.width, CGRectGetHeight(titleFrame));
+            }
+            break;
+        }
+        if (title == titleView) titleFrame = [content convertRect:titleView.bounds fromView:titleView];
+    }
     if (!title) {
         CGFloat centerX = width / 2;
         CGFloat bestDistance = CGFLOAT_MAX;
@@ -1410,7 +1577,7 @@ static void WCGLayoutChatNav(UIView *barView) {
     }
     if (titleOn && title) {
         UIView *below = WCGDirectChild(content, title);
-        CGRect frame = [content convertRect:title.bounds fromView:title];
+        CGRect frame = CGRectIsNull(titleFrame) ? [content convertRect:title.bounds fromView:title] : titleFrame;
         if (below) WCGPlateOn(bar, &WCGTitlePlateKey, below, CGRectInset(frame, -12, -4));
         else WCGHidePlate(bar, &WCGTitlePlateKey);
     } else WCGHidePlate(bar, &WCGTitlePlateKey);
