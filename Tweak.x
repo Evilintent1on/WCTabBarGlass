@@ -8,6 +8,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "WCGAboutSection.h"
+#import "WCGCompatibility79.h"
 
 static NSString *const WCEnabled = @"com.mjh.wctabbarglass.enabled";
 static NSString *const WCHideLargeText = @"com.mjh.wctabbarglass.hideLargeText";
@@ -113,61 +114,20 @@ static NSString *WCDisplay(WCParameter p, CGFloat value) {
     return [NSString stringWithFormat:@"%.0f pt",value];
 }
 static void WCRefresh(void);
-// Diagnostic build: records which path each bar takes, shown in settings.
-static NSMutableArray<NSString *> *WCGDiagLines;
-static NSMutableSet<NSString *> *WCGDiagSeen;
-static void WCGDiag(NSString *key, NSString *line) {
-    if (!WCGDiagLines) {
-        WCGDiagLines = [NSMutableArray array];
-        WCGDiagSeen = [NSMutableSet set];
-        [WCGDiagLines addObject:[@"iOS " stringByAppendingString:NSProcessInfo.processInfo.operatingSystemVersionString]];
-    }
-    if (key && [WCGDiagSeen containsObject:key]) return;
-    if (key) [WCGDiagSeen addObject:key];
-    if (WCGDiagLines.count < 60) [WCGDiagLines addObject:line];
-}
-static NSMutableArray<NSString *> *WCGTreeLines;
-static void WCGDumpTree(UIView *view, NSInteger depth) {
-    if (depth > 4 || WCGTreeLines.count > 60) return;
-    NSMutableString *indent = [NSMutableString string];
-    for (NSInteger i = 0; i < depth; i++) [indent appendString:@"  "];
-    [WCGTreeLines addObject:[NSString stringWithFormat:@"%@%@ %@ hid=%d a=%.2f", indent,
-        NSStringFromClass(view.class), NSStringFromCGRect(view.frame), view.hidden, view.alpha]];
-    for (UIView *sub in view.subviews) WCGDumpTree(sub, depth + 1);
-}
-static void WCGBuildTreeDump(void) {
-    if (WCGTreeLines) return;
-    WCGTreeLines = [NSMutableArray array];
-    UIView *bar = WCBars.allObjects.firstObject;
-    if (!bar) { [WCGTreeLines addObject:@"tree: no bar registered"]; return; }
-    [WCGTreeLines addObject:[NSString stringWithFormat:@"tree of %@ (snapshotCtx=%@):",
-        NSStringFromClass(bar.class),
-        objc_getAssociatedObject(bar, &WCBarSnapshotKey) ? @"YES" : @"NO"]];
-    WCGDumpTree(bar.superview ?: bar, 0);
-}
 @interface WCGlassSettings : UITableViewController
 @end
 @implementation WCGlassSettings
 - (instancetype)init { return [self initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"微信底栏玻璃"; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 2) { WCGBuildTreeDump(); return MAX(1, (NSInteger)(WCGDiagLines.count + WCGTreeLines.count)); }
     return section ? WCGAboutRowCount : WCParameterCount+3;
 }
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section == 2 ? @"诊断" : (section ? @"关于与支持" : @"外观"); }
-- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section == 1 ? WCGAboutFooterView() : nil; }
-- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section == 1 ? WCGAboutFooterHeight() : 12; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section ? @"关于与支持" : @"外观"; }
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterView() : nil; }
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterHeight() : 12; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section == 1 ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    if (index.section == 2) {
-        NSArray<NSString *> *all = [WCGDiagLines arrayByAddingObjectsFromArray:WCGTreeLines ?: @[]];
-        cell.textLabel.text = all.count ? all[index.row] : @"（暂无记录，先回主界面切几个 tab 再进来）";
-        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-        cell.textLabel.numberOfLines = 0;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
-    }
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
     if (index.section) {
         cell.textLabel.text = WCGAboutTitle(index.row);
         cell.detailTextLabel.text = WCGAboutSubtitle(index.row);
@@ -223,7 +183,7 @@ static void WCGBuildTreeDump(void) {
         WCRefresh();
         [tableView reloadData];
     }
-    if (index.section == 1) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
+    if (index.section) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
 }
 @end
 
@@ -468,20 +428,12 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     if (bridge.refreshing) return YES;
     BOOL isIOS26 = NO;
     if (@available(iOS 26.0, *)) isIOS26 = YES;
-    if (!isIOS26) return NO;
+    if (!isIOS26 || !WCG79NativeDesignReady) return NO;
     BOOL ready = enabled && [host respondsToSelector:@selector(itemViewAtIndex:)] &&
                  [host respondsToSelector:@selector(onItemViewTouchUpInside:)] &&
                  host.items.count > 0 && host.items.count <= 5 &&
                  host.tabBarItemCount == (NSInteger)host.items.count &&
                  host.selectedIndex < host.items.count && !CGRectIsEmpty(host.bounds);
-    WCGDiag([NSString stringWithFormat:@"bridge-%p", (void *)host],
-        [NSString stringWithFormat:@"bridge ready=%@ iOS26=%@ iv=%d tc=%d items=%@ tbc=%@ sel=%@",
-            ready ? @"Y" : @"N", isIOS26 ? @"Y" : @"N",
-            [host respondsToSelector:@selector(itemViewAtIndex:)],
-            [host respondsToSelector:@selector(onItemViewTouchUpInside:)],
-            [host respondsToSelector:@selector(items)] ? @([host.items count]) : @"-",
-            [host respondsToSelector:@selector(tabBarItemCount)] ? @(host.tabBarItemCount) : @"-",
-            [host respondsToSelector:@selector(selectedIndex)] ? @(host.selectedIndex) : @"-"]);
     if (!ready) {
         if (bridge) {
             bridge.refreshing = YES;
@@ -530,7 +482,6 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
         [bridge refresh];
     }
     bridge.refreshing = NO;
-    WCGDiag([NSString stringWithFormat:@"bridgeon-%p", (void *)host], @"bridge ON");
     return YES;
 }
 
@@ -802,17 +753,6 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
                    ![custom respondsToSelector:@selector(selectedIndex)] ||
                    ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
-    {
-        NSString *barKey = [NSString stringWithFormat:@"bar-%p", (void *)bar];
-        WCGDiag(barKey, [NSString stringWithFormat:@"%@ %@ sup=%@>%@ en=%@",
-            NSStringFromClass(bar.class), NSStringFromCGRect(bar.bounds),
-            NSStringFromClass(bar.superview.class), NSStringFromClass(bar.superview.superview.class),
-            enabled ? @"Y" : @"N"]);
-        if (custom) WCGDiag([barKey stringByAppendingString:@"-gate"],
-            [NSString stringWithFormat:@"gate items=%d tbc=%d sel=%d bg=%d",
-                [custom respondsToSelector:@selector(items)], [custom respondsToSelector:@selector(tabBarItemCount)],
-                [custom respondsToSelector:@selector(selectedIndex)], [custom respondsToSelector:@selector(backgroundContentView)]]);
-    }
     if (custom && WCGSystemLayout(custom,enabled)) return;
     if (!enabled) {
         if (!state) return;
@@ -1055,8 +995,6 @@ static void WCLayout(UIView *bar) {
                 view.layer.sublayerTransform = transform;
             }
         }
-        WCGDiag([NSString stringWithFormat:@"plate-%p", (void *)bar],
-            [NSString stringWithFormat:@"plate drawn on %@", NSStringFromClass(bar.class)]);
         if (state.plate.superview != bar) [bar insertSubview:state.plate atIndex:0];
         if (!CGRectEqualToRect(state.plate.frame,frame)) state.plate.frame = frame;
         CGFloat radius = height * 0.5;
@@ -1154,6 +1092,7 @@ static void WCRefreshAfterActivation(void) {
 }
 @end
 
+%group WCG79Navigation
 %hook MMUINavigationController
 - (void)pushViewController:(UIViewController *)controller animated:(BOOL)animated {
     UINavigationController *destination = WCGRewardDestination(controller);
@@ -1163,6 +1102,7 @@ static void WCRefreshAfterActivation(void) {
     }
     %orig;
 }
+%end
 %end
 
 static void WCConnectBar(UIView *bar) {
@@ -1299,10 +1239,12 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
 }
 
 
-@interface WCTabBarController : UITabBarController
+// 8.0.79: compatibility forwarding does not change the real superclass.
+@interface WCTabBarController : UIViewController
 @property(nonatomic,readonly) UIView *tabBarView;
 @end
 
+%group WCG79Controller
 %hook WCTabBarController
 - (void)prepareTabBarForTransition:(id)transition {
     // The live bar still has its settled backdrop before WeChat swaps in its copies.
@@ -1315,6 +1257,7 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
         objc_setAssociatedObject(transition,&WCPreparedTabBarImageKey,image,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
+%end
 %end
 
 static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requestedBar) {
@@ -1337,13 +1280,16 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     }
     return WCCaptureCompositedBar(requestedBar);
 }
+%group WCG79Snapshot
 %hook CUtility
 + (UIImage *)snapshotForUIView:(UIView *)view opaque:(BOOL)opaque checkCustomImpl:(BOOL)checkCustomImpl renderWithLayer:(BOOL)renderWithLayer {
     UIImage *image = objc_getAssociatedObject(view,&WCCompositedSnapshotKey) ?: WCCaptureCompositedBar(view);
     return image ?: %orig;
 }
 %end
+%end
 
+%group WCG79ChatPush
 %hook ChatBotPushAnimator
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)transition {
     UIViewController *controller = [transition viewControllerForKey:UITransitionContextToViewControllerKey];
@@ -1367,7 +1313,9 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     }
 }
 %end
+%end
 
+%group WCG79ChatComposite
 %hook ChatBotTransitionAnimatorHelper
 + (UIImage *)buildFakeSnapshotImageWithContent:(UIImage *)content navBarSnapshot:(UIImage *)nav
                                    navBarFrame:(CGRect)frame tabBarSnapshot:(UIImage *)tab
@@ -1379,7 +1327,9 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     return %orig(content,nav,frame,prepared ?: tab,width,height);
 }
 %end
+%end
 
+%group WCG79CustomBar
 %hook WCTabBarView
 - (void)didMoveToWindow { %orig; WCConnectBar((UIView *)self); }
 - (void)layoutSubviews { %orig; WCLayout((UIView *)self); }
@@ -1388,7 +1338,9 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     return WCPrepareBarSnapshot(%orig, (UIView *)self);
 }
 %end
+%end
 
+%group WCG79LegacyBar
 %hook MMTabBar
 - (void)didMoveToWindow { %orig; WCConnectBar((UIView *)self); }
 - (void)layoutSubviews { %orig; WCLayout((UITabBar *)self); }
@@ -1396,6 +1348,7 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
     return WCPrepareBarSnapshot(%orig, (UIView *)self);
 }
+%end
 %end
 
 static BOOL WCRegisterSettings(void) {
@@ -1428,6 +1381,7 @@ static BOOL WCRegisterSettings(void) {
 
 static char WCGSettingsSectionKey;
 
+%group WCG79Settings
 %hook NewSettingViewController
 - (void)reloadTableData {
     %orig;
@@ -1465,6 +1419,7 @@ static char WCGSettingsSectionKey;
     if (![nav.topViewController isKindOfClass:WCGlassSettings.class]) [nav pushViewController:[WCGlassSettings new] animated:YES];
 }
 %end
+%end
 
 %group WCGNativeDesign
 %hook UITabBar
@@ -1487,10 +1442,51 @@ static char WCGSettingsSectionKey;
     int keys[] = {CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
     size_t length = sizeof(process);
     if (sysctl(keys,4,&process,&length,NULL,0) == 0 && (process.kp_proc.p_flag & P_TRACED)) return;
+    // Initialize only real methods with the 8.0.79 ABI; optional hooks fail closed.
+    BOOL WCG79NavigationReady = WCG79MethodMatches(NSClassFromString(@"MMUINavigationController"), NO, @selector(pushViewController:animated:), @encode(void), 2, @encode(id), @encode(BOOL));
+    if (WCG79NavigationReady) { %init(WCG79Navigation); }
+    WCG79LogGroup(@"MMUINavigationController", WCG79NavigationReady);
+    BOOL WCG79ControllerReady = WCG79MethodMatches(NSClassFromString(@"WCTabBarController"), NO, @selector(prepareTabBarForTransition:), @encode(void), 1, @encode(id)) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarController"), NO, @selector(tabBarView), @encode(id), 0);
+    if (WCG79ControllerReady) { %init(WCG79Controller); }
+    WCG79LogGroup(@"WCTabBarController", WCG79ControllerReady);
+    BOOL WCG79SnapshotReady = WCG79MethodMatches(NSClassFromString(@"CUtility"), YES, @selector(snapshotForUIView:opaque:checkCustomImpl:renderWithLayer:), @encode(id), 4, @encode(id), @encode(BOOL), @encode(BOOL), @encode(BOOL));
+    if (WCG79SnapshotReady) { %init(WCG79Snapshot); }
+    WCG79LogGroup(@"CUtility", WCG79SnapshotReady);
+    BOOL WCG79ChatPushReady = WCG79MethodMatches(NSClassFromString(@"ChatBotPushAnimator"), NO, @selector(animateTransition:), @encode(void), 1, @encode(id));
+    if (WCG79ChatPushReady) { %init(WCG79ChatPush); }
+    WCG79LogGroup(@"ChatBotPushAnimator", WCG79ChatPushReady);
+    BOOL WCG79ChatCompositeReady = WCG79MethodMatches(NSClassFromString(@"ChatBotTransitionAnimatorHelper"), YES, @selector(buildFakeSnapshotImageWithContent:navBarSnapshot:navBarFrame:tabBarSnapshot:pageWidth:pageHeight:), @encode(id), 6, @encode(id), @encode(id), @encode(CGRect), @encode(id), @encode(CGFloat), @encode(CGFloat));
+    if (WCG79ChatCompositeReady) { %init(WCG79ChatComposite); }
+    WCG79LogGroup(@"ChatBotTransitionAnimatorHelper", WCG79ChatCompositeReady);
+    BOOL WCG79CustomBarReady = WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(didMoveToWindow), @encode(void), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(layoutSubviews), @encode(void), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(setSelectedIndex:), @encode(void), 1, @encode(NSUInteger)) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(snapshotViewAfterScreenUpdates:), @encode(id), 1, @encode(BOOL)) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(items), @encode(id), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(tabBarItemCount), @encode(NSInteger), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(selectedIndex), @encode(NSUInteger), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(backgroundContentView), @encode(id), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(itemViewAtIndex:), @encode(id), 1, @encode(NSUInteger)) &&
+        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(onItemViewTouchUpInside:), @encode(void), 1, @encode(id));
+    if (WCG79CustomBarReady) { %init(WCG79CustomBar); }
+    WCG79LogGroup(@"WCTabBarView", WCG79CustomBarReady);
+    BOOL WCG79LegacyBarReady = WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(didMoveToWindow), @encode(void), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(layoutSubviews), @encode(void), 0) &&
+        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(setSelectedItem:), @encode(void), 1, @encode(id)) &&
+        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(snapshotViewAfterScreenUpdates:), @encode(id), 1, @encode(BOOL));
+    if (WCG79LegacyBarReady) { %init(WCG79LegacyBar); }
+    WCG79LogGroup(@"MMTabBar", WCG79LegacyBarReady);
+    BOOL WCG79SettingsReady = WCG79MethodMatches(NSClassFromString(@"NewSettingViewController"), NO, @selector(reloadTableData), @encode(void), 0);
+    if (WCG79SettingsReady) { %init(WCG79Settings); }
+    WCG79LogGroup(@"NewSettingViewController", WCG79SettingsReady);
     if (@available(iOS 26.0,*)) {
-        %init(WCGNativeDesign);
+        WCG79NativeDesignReady =
+            WCG79MethodMatches(UITabBar.class, YES, @selector(_visualProviderClassForTabBar:), @encode(Class), 1, @encode(id)) &&
+            WCG79MethodMatches(NSClassFromString(@"_UITabBarVisualProviderFactory"), YES, NSSelectorFromString(@"visualProviderClassForIdiom:"), @encode(Class), 1, @encode(NSInteger));
+        if (WCG79NativeDesignReady) { %init(WCGNativeDesign); }
     }
-    %init;
+    WCG79LogGroup(@"UIKit native glass (otherwise use existing blur fallback)", WCG79NativeDesignReady);
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         WCRefreshAfterActivation();
     }];

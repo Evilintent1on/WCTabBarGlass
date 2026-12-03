@@ -1,6 +1,6 @@
 Package: im.mjh.wctabbarglass
 Name: 微信底栏玻璃
-Version: 1.0.3+11~dev1
+Version: 1.0.3+11~dev1+wechat8079.1
 Architecture: iphoneos-arm64
 Description: 为微信底栏添加玻璃质感，保留原有图标、角标和导航操作。
 Maintainer: Junhong
