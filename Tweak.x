@@ -126,6 +126,25 @@ static void WCGDiag(NSString *key, NSString *line) {
     if (key) [WCGDiagSeen addObject:key];
     if (WCGDiagLines.count < 60) [WCGDiagLines addObject:line];
 }
+static NSMutableArray<NSString *> *WCGTreeLines;
+static void WCGDumpTree(UIView *view, NSInteger depth) {
+    if (depth > 4 || WCGTreeLines.count > 60) return;
+    NSMutableString *indent = [NSMutableString string];
+    for (NSInteger i = 0; i < depth; i++) [indent appendString:@"  "];
+    [WCGTreeLines addObject:[NSString stringWithFormat:@"%@%@ %@ hid=%d a=%.2f", indent,
+        NSStringFromClass(view.class), NSStringFromCGRect(view.frame), view.hidden, view.alpha]];
+    for (UIView *sub in view.subviews) WCGDumpTree(sub, depth + 1);
+}
+static void WCGBuildTreeDump(void) {
+    if (WCGTreeLines) return;
+    WCGTreeLines = [NSMutableArray array];
+    UIView *bar = WCBars.allObjects.firstObject;
+    if (!bar) { [WCGTreeLines addObject:@"tree: no bar registered"]; return; }
+    [WCGTreeLines addObject:[NSString stringWithFormat:@"tree of %@ (snapshotCtx=%@):",
+        NSStringFromClass(bar.class),
+        objc_getAssociatedObject(bar, &WCBarSnapshotKey) ? @"YES" : @"NO"]];
+    WCGDumpTree(bar.superview ?: bar, 0);
+}
 @interface WCGlassSettings : UITableViewController
 @end
 @implementation WCGlassSettings
@@ -133,7 +152,7 @@ static void WCGDiag(NSString *key, NSString *line) {
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"微信底栏玻璃"; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 2) return MAX(1, (NSInteger)WCGDiagLines.count);
+    if (section == 2) { WCGBuildTreeDump(); return MAX(1, (NSInteger)(WCGDiagLines.count + WCGTreeLines.count)); }
     return section ? WCGAboutRowCount : WCParameterCount+3;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section == 2 ? @"诊断" : (section ? @"关于与支持" : @"外观"); }
@@ -142,7 +161,8 @@ static void WCGDiag(NSString *key, NSString *line) {
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section == 1 ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
     if (index.section == 2) {
-        cell.textLabel.text = WCGDiagLines.count ? WCGDiagLines[index.row] : @"（暂无记录，先回主界面切几个 tab 再进来）";
+        NSArray<NSString *> *all = [WCGDiagLines arrayByAddingObjectsFromArray:WCGTreeLines ?: @[]];
+        cell.textLabel.text = all.count ? all[index.row] : @"（暂无记录，先回主界面切几个 tab 再进来）";
         cell.textLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
         cell.textLabel.numberOfLines = 0;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
