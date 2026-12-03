@@ -11,6 +11,12 @@
 
 static NSString *const WCEnabled = @"com.mjh.wctabbarglass.enabled";
 static NSString *const WCHideLargeText = @"com.mjh.wctabbarglass.hideLargeText";
+static NSString *const WCDEDUPE = @"com.mjh.wctabbarglass.dedupe";
+// 去重开关：默认开启。同一时刻只允许一个底栏持有玻璃装饰，修复 8.0.79 上的双层胶囊。
+static BOOL WCGDedupeEnabled(void) {
+    id saved = [NSUserDefaults.standardUserDefaults objectForKey:WCDEDUPE];
+    return saved ? [saved boolValue] : YES;
+}
 static char WCStateKey, WCGestureKey, WCBarSnapshotKey, WCCompositedSnapshotKey;
 static NSHashTable<UIView *> *WCBars;
 
@@ -23,6 +29,11 @@ static NSHashTable<UIView *> *WCBars;
 @end
 
 extern const unsigned char WCRimStart[], WCRimEnd[];
+static UIImageView *WCArtwork(const unsigned char *start, const unsigned char *end, CGFloat cap) {
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)start length:(uintptr_t)end-(uintptr_t)start freeWhenDone:NO];
+    UIImage *image = [UIImage imageWithData:data scale:3];
+    return [[UIImageView alloc] initWithImage:[image resizableImageWithCapInsets:UIEdgeInsetsMake(0,cap,0,cap) resizingMode:UIImageResizingModeStretch]];
+}
 
 static void WCStopBlurAnimator(UIViewPropertyAnimator *animator) {
     if (animator.state == UIViewAnimatingStateActive) [animator stopAnimation:YES];
@@ -72,6 +83,23 @@ static void WCInvalidateBlur(WCGlassState *state) {
     state.blurAnimator = nil;
 }
 
+static void WCUpdateBlur(WCGlassState *state, CGFloat fraction) {
+    if (!state.wash) return;
+    BOOL rebuild = !state.blurAnimator || state.blurAnimator.state != UIViewAnimatingStateActive;
+    if (rebuild) {
+        WCInvalidateBlur(state);
+        UIVisualEffectView *blurView = state.blur;
+        blurView.effect = nil;
+        UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
+            blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
+        }];
+        animator.pausesOnCompletion = YES;
+        [animator pauseAnimation];
+        state.blurAnimator = animator;
+    }
+    if (rebuild || state.blurAnimator.fractionComplete != fraction) state.blurAnimator.fractionComplete = fraction;
+}
+
 typedef NS_ENUM(NSInteger, WCParameter) { WCDuration, WCTransparency, WCBlur, WCParameterCount };
 static NSString *WCKey(WCParameter p) {
     return @[@"com.mjh.wctabbarglass.duration", @"com.mjh.wctabbarglass.transparency", @"com.mjh.wctabbarglass.blur"][p];
@@ -98,7 +126,7 @@ static void WCRefresh(void);
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"微信底栏玻璃"; }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section ? WCGAboutRowCount : WCParameterCount+3;
+    return section ? WCGAboutRowCount : WCParameterCount+4;
 }
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section ? @"关于与支持" : @"外观"; }
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterView() : nil; }
@@ -112,20 +140,21 @@ static void WCRefresh(void);
         return cell;
     }
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (index.row == 0 || index.row == 1) {
+    if (index.row <= 2) {
         BOOL isHideLarge = index.row == 1;
-        cell.textLabel.text = isHideLarge ? @"隐藏底栏文字标签" : @"启用底栏玻璃";
+        BOOL isDedupe = index.row == 2;
+        cell.textLabel.text = isDedupe ? @"底栏去重（修复双层）" : (isHideLarge ? @"隐藏底栏文字标签" : @"启用底栏玻璃");
         UISwitch *toggle = [UISwitch new];
         toggle.tag = index.row;
-        toggle.on = [NSUserDefaults.standardUserDefaults boolForKey:isHideLarge ? WCHideLargeText : WCEnabled];
+        toggle.on = isDedupe ? WCGDedupeEnabled() : [NSUserDefaults.standardUserDefaults boolForKey:isHideLarge ? WCHideLargeText : WCEnabled];
         [toggle addTarget:self action:@selector(toggle:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = toggle;
-    } else if (index.row == WCParameterCount+2) {
+    } else if (index.row == WCParameterCount+3) {
         cell.textLabel.text = @"恢复默认参数";
         cell.textLabel.textColor = self.view.tintColor;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     } else {
-        WCParameter p = (WCParameter)(index.row-2);
+        WCParameter p = (WCParameter)(index.row-3);
         cell.textLabel.text = @[@"换页动画时长",@"玻璃透明度",@"模糊程度"][p];
         cell.detailTextLabel.text = WCDisplay(p,WCValue(p));
         UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(0,0,132,36)];
@@ -139,22 +168,24 @@ static void WCRefresh(void);
     return cell;
 }
 - (void)toggle:(UISwitch *)sender {
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:sender.tag == 1 ? WCHideLargeText : WCEnabled];
+    if (sender.tag == 2) [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:WCDEDUPE];
+    else [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:sender.tag == 1 ? WCHideLargeText : WCEnabled];
     WCRefresh();
 }
 - (void)slider:(UISlider *)sender {
     WCParameter p = (WCParameter)sender.tag;
     [NSUserDefaults.standardUserDefaults setFloat:sender.value forKey:WCKey(p)];
-    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:p+2 inSection:0]];
+    UITableViewCell *cell = [self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:p+3 inSection:0]];
     cell.detailTextLabel.text = WCDisplay(p,sender.value);
     WCRefresh();
 }
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)index {
     [tableView deselectRowAtIndexPath:index animated:YES];
-    if (!index.section && index.row == WCParameterCount+2) {
+    if (!index.section && index.row == WCParameterCount+3) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         for (WCParameter p=WCDuration; p<WCParameterCount; p++) [defaults removeObjectForKey:WCKey(p)];
         [defaults removeObjectForKey:WCHideLargeText];
+        [defaults removeObjectForKey:WCDEDUPE];
         [defaults removeObjectForKey:@"com.mjh.wctabbarglass.inset"];
         [defaults removeObjectForKey:@"com.mjh.wctabbarglass.lensWidth"];
         WCRefresh();
@@ -163,6 +194,59 @@ static void WCRefresh(void);
     if (index.section) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
 }
 @end
+
+static void WCHideDecoration(WCGlassState *state, UIView *view) {
+    if (![state.backgrounds objectForKey:view]) [state.backgrounds setObject:@(view.hidden) forKey:view];
+    if (!view.hidden) view.hidden = YES;
+}
+
+// —— 8.0.79 双层胶囊修复：拆除某个 bar 上的全部插件装饰，恢复微信原状 ——
+static void WCGRestoreBar(UIView *bar) {
+    WCGlassState *state = objc_getAssociatedObject(bar, &WCStateKey);
+    if (!state) return;
+    UITabBar *system = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    state.updating = YES;
+    if (system) system.standardAppearance = state.appearance;
+    if (system && @available(iOS 15.0,*)) system.scrollEdgeAppearance = state.scrollAppearance;
+    bar.backgroundColor = state.background;
+    for (UIView *view in state.backgrounds) view.hidden = [state.backgrounds objectForKey:view].boolValue;
+    for (UIView *icon in state.iconTransforms) icon.transform = [state.iconTransforms objectForKey:icon].CGAffineTransformValue;
+    for (UIView *badge in state.badgeCenters) badge.center = [state.badgeCenters objectForKey:badge].CGPointValue;
+    for (UILabel *label in state.labelFonts) label.font = [state.labelFonts objectForKey:label];
+    for (UILabel *label in state.labelFrames) label.frame = [state.labelFrames objectForKey:label].CGRectValue;
+    for (UILabel *label in state.labelHidden) label.hidden = [state.labelHidden objectForKey:label].boolValue;
+    for (UIView *view in state.itemTransforms) {
+        view.layer.sublayerTransform = [state.itemTransforms objectForKey:view].CATransform3DValue;
+        [view setNeedsLayout];
+    }
+    WCStopBlurAnimator(state.blurAnimator);
+    if (state.pan) [bar removeGestureRecognizer:state.pan];
+    [state.wash removeFromSuperlayer];
+    [state.plate removeFromSuperview];
+    objc_setAssociatedObject(bar,&WCStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// 识别宿主（微信 8.0.79 / iOS 系统）自带的玻璃装饰视图：液态 lens、玻璃、背景模糊、选中高亮。
+// 插件把底栏背景变透明后，这些平时被原生底栏盖住的视图会显形，造成"里面一个重复的"。
+static BOOL WCGIsForeignGlass(UIView *view) {
+    if (!view) return NO;
+    if ([NSStringFromClass(view.class) isEqualToString:@"_UILiquidLensView"]) return YES;
+    NSString *name = NSStringFromClass(view.class);
+    for (NSString *key in @[@"Glass",@"Lens",@"Backdrop",@"SelectedBackground",@"Highlight"]) {
+        if ([name rangeOfString:key options:NSCaseInsensitiveSearch].location != NSNotFound) return YES;
+    }
+    return [view isKindOfClass:UIVisualEffectView.class];
+}
+static void WCGHideForeignGlass(WCGlassState *state, UIView *root, UIView *plate) {
+    for (UIView *view in root.subviews) {
+        if (view == plate) continue; // 插件自己的 plate 子树（blur/rim/baseFill/selection）不动
+        if (WCGIsForeignGlass(view)) {
+            WCHideDecoration(state,view);
+            continue;
+        }
+        if (view.subviews.count) WCGHideForeignGlass(state,view,plate);
+    }
+}
 
 // Check plugin-owned entry points only. Host and other tweak implementations may change independently.
 static BOOL WCSettingsMethodsAreLocal(void) {
@@ -389,6 +473,18 @@ static char WCNativeBridgeKey;
 }
 @end
 
+// —— 8.0.79 双层胶囊修复：拆除 WCTabBarView 上的原生玻璃桥（去重时清理重复 bar 用）——
+static void WCGTearDownBridge(WCTabBarView *host) {
+    WCGSystemTabs *bridge = objc_getAssociatedObject(host,&WCNativeBridgeKey);
+    if (!bridge) return;
+    bridge.refreshing = YES;
+    [bridge.bar removeFromSuperview];
+    for (UIView *v in bridge.hidden) v.hidden = [bridge.hidden objectForKey:v].boolValue;
+    host.backgroundColor = bridge.background;
+    objc_setAssociatedObject(host,&WCNativeBridgeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    NSLog(@"[WCTabBarGlass] 去重：拆除 WCTabBarView 的原生玻璃桥");
+}
+
 static CGRect WCGSystemBarFrame(CGRect hostBounds, UIEdgeInsets insets) {
     CGFloat maxHeight = 49 + MAX(0, insets.bottom);
     CGFloat height = MIN(CGRectGetHeight(hostBounds), maxHeight);
@@ -432,6 +528,7 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
         bridge.bar.backgroundColor = UIColor.clearColor;
         objc_setAssociatedObject(host,&WCNativeBridgeKey,bridge,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         host.backgroundColor = UIColor.clearColor;
+        NSLog(@"[WCTabBarGlass] 原生玻璃桥已挂载 frame=%@",NSStringFromCGRect(targetFrame));
     }
     bridge.refreshing = YES;
     BOOL geometryChanged = fabs(CGRectGetMinX(bridge.bar.frame) - CGRectGetMinX(targetFrame)) > 0.5 ||
@@ -455,6 +552,88 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     }
     bridge.refreshing = NO;
     return YES;
+}
+
+static BOOL WCGIsBadgeLikeView(UIView *view) {
+    NSString *name = NSStringFromClass(view.class);
+    return [name rangeOfString:@"Badge" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [name rangeOfString:@"RedDot" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+           [name rangeOfString:@"Unread" options:NSCaseInsensitiveSearch].location != NSNotFound;
+}
+
+static void WCGInspectFallback(UIView *root, UIView *current, UIView *skipBadge, NSString *expectedTitle,
+                               UILabel *__strong *titleLabel, UIView *__strong *iconView, CGRect *iconRect, UIView *__strong *badgeView) {
+    CGFloat rootMidX = CGRectGetMidX(root.bounds);
+    for (UIView *child in current.subviews) {
+        if (child == skipBadge || WCGIsBadgeLikeView(child)) {
+            if (!*badgeView && !child.hidden && child.alpha >= 0.01 && !CGRectIsEmpty(child.frame)) *badgeView = child;
+            continue;
+        }
+        if (child.hidden || child.alpha < 0.01 || CGRectIsEmpty(child.frame)) continue;
+        CGRect rect = [root convertRect:child.frame fromView:current];
+        if ([child isKindOfClass:UILabel.class]) {
+            UILabel *label = (UILabel *)child;
+            if (!*titleLabel && expectedTitle.length > 0 && [label.text isEqualToString:expectedTitle]) {
+                *titleLabel = label;
+            }
+            continue;
+        }
+        if ([child isKindOfClass:UIImageView.class]) {
+            UIImageView *imgView = (UIImageView *)child;
+            CGFloat w = CGRectGetWidth(rect), h = CGRectGetHeight(rect);
+            BOOL centered = fabs(CGRectGetMidX(rect) - rootMidX) <= 8.0;
+            if (centered && imgView.image && w >= 16 && h >= 16 && w <= CGRectGetWidth(root.bounds) * 0.85 &&
+                fabs(w - h) <= MAX(w, h) * 0.45) {
+                if (CGRectIsEmpty(*iconRect) || w * h > CGRectGetWidth(*iconRect) * CGRectGetHeight(*iconRect)) {
+                    *iconView = child;
+                    *iconRect = rect;
+                }
+            }
+            continue;
+        }
+        WCGInspectFallback(root, child, skipBadge, expectedTitle, titleLabel, iconView, iconRect, badgeView);
+    }
+}
+
+static void WCGInspectItemContent(UIView *root, NSString *expectedTitle,
+                                  UILabel *__strong *titleLabel, UIView *__strong *iconView, CGRect *iconRect, UIView *__strong *badgeOut) {
+    UIView *inner = root;
+    SEL itemViewSel = NSSelectorFromString(@"itemView");
+    if ([root respondsToSelector:itemViewSel]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(root, itemViewSel);
+        if ([candidate isKindOfClass:UIView.class]) inner = candidate;
+    }
+    UIView *badgeView = nil;
+    SEL badgeSel = NSSelectorFromString(@"badgeView");
+    if ([inner respondsToSelector:badgeSel]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, badgeSel);
+        if ([candidate isKindOfClass:UIView.class]) badgeView = candidate;
+    }
+    if (badgeView && !badgeView.hidden && badgeView.alpha >= 0.01 && !CGRectIsEmpty(badgeView.frame)) {
+        *badgeOut = badgeView;
+    }
+    SEL textLabelSel = NSSelectorFromString(@"textLabel");
+    if ([inner respondsToSelector:textLabelSel]) {
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, textLabelSel);
+        if ([candidate isKindOfClass:UILabel.class]) {
+            *titleLabel = (UILabel *)candidate;
+        }
+    }
+    for (NSString *selName in @[@"customIconView", @"imageView"]) {
+        SEL iconSel = NSSelectorFromString(selName);
+        if (![inner respondsToSelector:iconSel]) continue;
+        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, iconSel);
+        if (![candidate isKindOfClass:UIView.class]) continue;
+        UIView *candidateView = (UIView *)candidate;
+        if (candidateView == badgeView || candidateView.hidden || candidateView.alpha < 0.01 || CGRectIsEmpty(candidateView.frame) || !candidateView.superview) continue;
+        if ([candidateView isKindOfClass:UIImageView.class] && !((UIImageView *)candidateView).image) continue;
+        *iconView = candidateView;
+        *iconRect = [root convertRect:candidateView.frame fromView:candidateView.superview];
+        break;
+    }
+    if (!*titleLabel || CGRectIsEmpty(*iconRect) || !*badgeOut) {
+        WCGInspectFallback(root, inner, badgeView, expectedTitle, titleLabel, iconView, iconRect, badgeOut);
+    }
 }
 
 static void WCLayout(UIView *bar);
@@ -635,6 +814,7 @@ static void WCLayout(UIView *bar);
 static void WCLayout(UIView *bar) {
     WCTabBarView *custom = [bar isKindOfClass:NSClassFromString(@"WCTabBarView")] ? (WCTabBarView *)bar : nil;
     UITabBar *system = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
+    WCBarSnapshotContext *snapshot = objc_getAssociatedObject(bar,&WCBarSnapshotKey);
     WCGlassState *state = objc_getAssociatedObject(bar, &WCStateKey);
     if (state.updating) return;
     BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
@@ -642,30 +822,323 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
                    ![custom respondsToSelector:@selector(selectedIndex)] ||
                    ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
+    // —— 8.0.79 双层胶囊修复：单实例仲裁。
+    // 只允许一个真实底栏（非转场快照）持有玻璃装饰：内层重复 bar 直接拆除，
+    // 已有可见底栏时本 bar 让位，脱离 window 的陈旧 bar 被清理。 ——
+    if (enabled && !snapshot && WCGDedupeEnabled()) {
+        for (UIView *other in WCBars.allObjects) {
+            if (other == bar) continue;
+            if (objc_getAssociatedObject(other,&WCBarSnapshotKey)) continue;
+            BOOL otherNative = objc_getAssociatedObject(other,&WCNativeBridgeKey) != nil;
+            if (!otherNative && !objc_getAssociatedObject(other,&WCStateKey)) continue;
+            if ([other isDescendantOfView:bar]) {
+                if (otherNative) WCGTearDownBridge((WCTabBarView *)other);
+                else WCGRestoreBar(other);
+                NSLog(@"[WCTabBarGlass] 去重：拆除内层重复底栏 %@",NSStringFromClass(other.class));
+                continue;
+            }
+            if (other.window) {
+                if (objc_getAssociatedObject(bar,&WCStateKey)) WCGRestoreBar(bar);
+                if (custom && objc_getAssociatedObject(bar,&WCNativeBridgeKey)) WCGTearDownBridge(custom);
+                return;
+            }
+            if (otherNative) WCGTearDownBridge((WCTabBarView *)other);
+            else WCGRestoreBar(other);
+        }
+    }
     if (custom && WCGSystemLayout(custom,enabled)) return;
     if (!enabled) {
-        if (!state) return;
-        state.updating = YES;
-        system.standardAppearance = state.appearance;
-        if (@available(iOS 15.0,*)) system.scrollEdgeAppearance = state.scrollAppearance;
-        bar.backgroundColor = state.background;
-        for (UIView *view in state.backgrounds) view.hidden = [state.backgrounds objectForKey:view].boolValue;
-        for (UIView *icon in state.iconTransforms) icon.transform = [state.iconTransforms objectForKey:icon].CGAffineTransformValue;
-        for (UIView *badge in state.badgeCenters) badge.center = [state.badgeCenters objectForKey:badge].CGPointValue;
-        for (UILabel *label in state.labelFonts) label.font = [state.labelFonts objectForKey:label];
-        for (UILabel *label in state.labelFrames) label.frame = [state.labelFrames objectForKey:label].CGRectValue;
-        for (UILabel *label in state.labelHidden) label.hidden = [state.labelHidden objectForKey:label].boolValue;
-        for (UIView *view in state.itemTransforms) {
-            view.layer.sublayerTransform = [state.itemTransforms objectForKey:view].CATransform3DValue;
-            [view setNeedsLayout];
-        }
-        WCStopBlurAnimator(state.blurAnimator);
-        if (state.pan) [bar removeGestureRecognizer:state.pan];
-        [state.wash removeFromSuperlayer];
-        [state.plate removeFromSuperview];
-        objc_setAssociatedObject(bar,&WCStateKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        WCGRestoreBar(bar);
         return;
     }
+    if (!bar.window && !snapshot) return;
+    if (!state) {
+        state = [WCGlassState new];
+        state.bar = bar;
+        state.updating = YES;
+        state.displayedIndex = NSNotFound;
+        state.appearance = [system.standardAppearance copy];
+        if (@available(iOS 15.0,*)) state.scrollAppearance = [system.scrollEdgeAppearance copy];
+        state.background = bar.backgroundColor;
+        state.backgrounds = [NSMapTable weakToStrongObjectsMapTable];
+        state.itemTransforms = [NSMapTable weakToStrongObjectsMapTable];
+        state.iconTransforms = [NSMapTable weakToStrongObjectsMapTable];
+        state.badgeCenters = [NSMapTable weakToStrongObjectsMapTable];
+        state.labelFonts = [NSMapTable weakToStrongObjectsMapTable];
+        state.labelFrames = [NSMapTable weakToStrongObjectsMapTable];
+        state.labelHidden = [NSMapTable weakToStrongObjectsMapTable];
+        state.plate = [UIView new];
+        state.plate.userInteractionEnabled = NO;
+        state.plate.accessibilityElementsHidden = YES;
+        // The native tab-bar bridge handles supported iOS 26 hosts. Stand-alone
+        // plates use an adjustable blur, including MMTabBar on newer systems.
+        state.wash = [CAGradientLayer layer];
+        [bar.layer insertSublayer:state.wash atIndex:0];
+        UIVisualEffectView *blurView = [[UIVisualEffectView alloc] initWithEffect:nil];
+        state.blur = blurView;
+        state.baseFill = [UIView new];
+        [state.plate addSubview:blurView];
+        [state.plate addSubview:state.baseFill];
+        state.rim = WCArtwork(WCRimStart,WCRimEnd,32);
+        [state.plate addSubview:state.rim];
+        state.selection = [UIView new];
+        [state.plate addSubview:state.selection];
+        if (!snapshot) {
+            state.pan = [[UIPanGestureRecognizer alloc] initWithTarget:state action:@selector(wcg_handlePan:)];
+            state.pan.maximumNumberOfTouches = 1;
+            state.pan.cancelsTouchesInView = YES;
+            state.pan.delegate = state;
+            [bar addGestureRecognizer:state.pan];
+        }
+        objc_setAssociatedObject(bar,&WCStateKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        NSLog(@"[WCTabBarGlass] plate 已装饰到 %@ frame=%@ snapshot=%@",NSStringFromClass(bar.class),NSStringFromCGRect(bar.frame),snapshot?@"YES":@"NO");
+        UITabBarAppearance *clear = [system.standardAppearance copy];
+        [clear configureWithTransparentBackground];
+        system.standardAppearance = clear;
+        if (@available(iOS 15.0,*)) system.scrollEdgeAppearance = clear;
+        bar.backgroundColor = UIColor.clearColor;
+    }
+    state.updating = YES;
+    BOOL solid = UIAccessibilityIsReduceTransparencyEnabled();
+    CGFloat opacity = solid ? 1 : 1-WCValue(WCTransparency);
+    CGFloat fraction = WCValue(WCBlur)*opacity;
+    WCUpdateBlur(state,fraction);
+    [UIView performWithoutAnimation:^{
+        BOOL hideTitles = [NSUserDefaults.standardUserDefaults boolForKey:WCHideLargeText];
+        if (!hideTitles && state.labelHidden.count) {
+            for (UILabel *label in state.labelHidden) label.hidden = [state.labelHidden objectForKey:label].boolValue;
+            [state.labelHidden removeAllObjects];
+        }
+        CGFloat barWidth = CGRectGetWidth(bar.bounds);
+        CGFloat barHeight = CGRectGetHeight(bar.bounds);
+        CGFloat safeBottom = snapshot ? snapshot.insets.bottom : WCGBarInsets(bar.safeAreaInsets,bar.window).bottom;
+        CGFloat height = MIN(60, barHeight);
+        CGFloat y = safeBottom > 0 ? barHeight - MAX(0, safeBottom - 10) - height : barHeight - height;
+        CGFloat inset = 21;
+        CGRect frame = CGRectMake(CGRectGetMinX(bar.bounds)+inset, CGRectGetMinY(bar.bounds)+y, MAX(0,barWidth-2*inset),height);
+        NSUInteger count = snapshot ? snapshot.itemCount : (custom ? MAX(0,custom.tabBarItemCount) : system.items.count);
+        NSString *itemClass = custom ? @"MMMainTabBarItemView" : @"MMTabBarItemView";
+        CGFloat width = count ? MIN(84,MAX(0,(CGRectGetWidth(frame)-6)/count)) : 0;
+        CGFloat step = count > 1 ? (CGRectGetWidth(frame)-6-width)/(count-1) : 0;
+        BOOL hasItems = NO;
+        for (UIView *view in bar.subviews) {
+            if ([NSStringFromClass(view.class) isEqualToString:itemClass]) hasItems = YES;
+        }
+        for (UIView *view in bar.subviews) {
+            NSString *name = NSStringFromClass(view.class);
+            // MMTabBar's plain UIView snapshot contains item images plus its own backdrop/divider.
+            if (snapshot && !custom && view != state.plate && ![view isKindOfClass:UIImageView.class])
+                WCHideDecoration(state,view);
+            if (custom && (view == custom.backgroundContentView ||
+                (view.class == UIView.class && CGRectGetWidth(view.frame) == barWidth &&
+                 CGRectGetMinY(view.frame) == 0 && CGRectGetHeight(view.frame) <= 1)))
+                WCHideDecoration(state,view);
+            if ([name isEqualToString:@"_UIBarBackground"]) WCHideDecoration(state,view);
+            if (view != state.plate && view.class == UIView.class && CGRectEqualToRect(view.frame,bar.bounds) && view.subviews.count == 1) {
+                UIView *effect = view.subviews.firstObject;
+                if ([effect isKindOfClass:UIVisualEffectView.class] && CGRectEqualToRect(CGRectIntegral(effect.frame),CGRectIntegral(view.bounds))) WCHideDecoration(state,effect);
+            }
+            if (hasItems && [name isEqualToString:@"UITabBarButton"]) {
+                for (UIView *label in view.subviews)
+                    if ([NSStringFromClass(label.class) isEqualToString:@"UITabBarButtonLabel"]) WCHideDecoration(state,label);
+            }
+            if (count && barWidth > 0 && [name isEqualToString:itemClass]) {
+                NSUInteger index = MIN(count-1,(NSUInteger)MAX(0,floor((view.center.x-CGRectGetMinX(bar.bounds))*count/barWidth)));
+                CGFloat center = CGRectGetMinX(frame)+3+width/2+index*step;
+                NSValue *original = [state.itemTransforms objectForKey:view];
+                if (!original) {
+                    original = [NSValue valueWithCATransform3D:view.layer.sublayerTransform];
+                    [state.itemTransforms setObject:original forKey:view];
+                }
+                // convertRect includes the previous layout's sublayer transform.
+                if (!CATransform3DEqualToTransform(view.layer.sublayerTransform, original.CATransform3DValue))
+                    view.layer.sublayerTransform = original.CATransform3DValue;
+                NSArray<UITabBarItem *> *tabItems = custom ? custom.items : system.items;
+                NSString *expectedTitle = index < tabItems.count ? tabItems[index].title : nil;
+                UILabel *titleLabel = nil;
+                UIView *iconView = nil;
+                UIView *badgeView = nil;
+                CGRect iconRect = CGRectNull;
+                WCGInspectItemContent(view, expectedTitle, &titleLabel, &iconView, &iconRect, &badgeView);
+                CGFloat rawIconMaxSide = iconView ? MAX(iconView.bounds.size.width, iconView.bounds.size.height) : 0;
+                CGFloat maxIconDim = hideTitles ? WCGMaxLargeIconDimension : WCGMaxTabIconDimension;
+                BOOL resizedIcon = NO;
+                if (iconView && iconView.superview) {
+                    if (rawIconMaxSide > maxIconDim + 0.5) {
+                        NSValue *origIconVal = [state.iconTransforms objectForKey:iconView];
+                        if (!origIconVal) {
+                            origIconVal = [NSValue valueWithCGAffineTransform:iconView.transform];
+                            [state.iconTransforms setObject:origIconVal forKey:iconView];
+                        }
+                        CGFloat iconScale = maxIconDim / rawIconMaxSide;
+                        CGAffineTransform targetTransform = CGAffineTransformScale(origIconVal.CGAffineTransformValue, iconScale, iconScale);
+                        if (!CGAffineTransformEqualToTransform(iconView.transform, targetTransform)) {
+                            iconView.transform = targetTransform;
+                        }
+                        iconRect = [view convertRect:iconView.frame fromView:iconView.superview];
+                        resizedIcon = YES;
+                    } else {
+                        NSValue *origIconVal = [state.iconTransforms objectForKey:iconView];
+                        if (origIconVal) {
+                            iconView.transform = origIconVal.CGAffineTransformValue;
+                            [state.iconTransforms removeObjectForKey:iconView];
+                            iconRect = [view convertRect:iconView.frame fromView:iconView.superview];
+                        }
+                    }
+                }
+                CGRect labelRect = CGRectNull;
+                if (titleLabel && titleLabel.superview) {
+                    if (hideTitles) {
+                        if (![state.labelHidden objectForKey:titleLabel]) {
+                            [state.labelHidden setObject:@(titleLabel.hidden) forKey:titleLabel];
+                        }
+                        if (!titleLabel.hidden) titleLabel.hidden = YES;
+                    } else {
+                        if (!titleLabel.hidden && titleLabel.alpha >= 0.01) {
+                            static const CGFloat kMaxTitleFontSize = 10.5;
+                            BOOL resizedFont = NO;
+                            if (titleLabel.font.pointSize > kMaxTitleFontSize + 0.01) {
+                                if (![state.labelFonts objectForKey:titleLabel]) {
+                                    [state.labelFonts setObject:titleLabel.font forKey:titleLabel];
+                                }
+                                titleLabel.font = [titleLabel.font fontWithSize:kMaxTitleFontSize];
+                                resizedFont = YES;
+                            }
+                            labelRect = [view convertRect:titleLabel.frame fromView:titleLabel.superview];
+                            CGFloat maxLabelWidth = MAX(width - 4, 24);
+                            CGSize fit = [titleLabel sizeThatFits:CGSizeMake(maxLabelWidth, CGFLOAT_MAX)];
+                            CGFloat targetWidth = MIN(maxLabelWidth, ceil(fit.width));
+                            CGFloat targetHeight = ceil(fit.height);
+                            BOOL tooFar = !CGRectIsEmpty(iconRect) && (CGRectGetMinY(labelRect) - CGRectGetMaxY(iconRect) > 3.5);
+                            if (resizedIcon || resizedFont || tooFar || CGRectGetWidth(labelRect) > maxLabelWidth + 0.5) {
+                                if (![state.labelFrames objectForKey:titleLabel]) {
+                                    [state.labelFrames setObject:[NSValue valueWithCGRect:titleLabel.frame] forKey:titleLabel];
+                                }
+                                CGFloat targetMidX = !CGRectIsEmpty(iconRect) ? CGRectGetMidX(iconRect) : CGRectGetMidX(view.bounds);
+                                CGFloat targetY = !CGRectIsEmpty(iconRect) ? CGRectGetMaxY(iconRect) + 2.5 : CGRectGetMinY(labelRect);
+                                CGRect targetInItem = CGRectMake(targetMidX - targetWidth * 0.5, targetY, targetWidth, targetHeight);
+                                CGRect targetInSuper = [titleLabel.superview convertRect:targetInItem fromView:view];
+                                if (fabs(targetInSuper.origin.x - titleLabel.frame.origin.x) > 0.5 ||
+                                    fabs(targetInSuper.origin.y - titleLabel.frame.origin.y) > 0.5 ||
+                                    fabs(targetInSuper.size.width - titleLabel.frame.size.width) > 0.5 ||
+                                    fabs(targetInSuper.size.height - titleLabel.frame.size.height) > 0.5) {
+                                    titleLabel.frame = targetInSuper;
+                                }
+                                labelRect = targetInItem;
+                            }
+                        }
+                    }
+                }
+                CGRect contentRect = CGRectNull;
+                if (!CGRectIsEmpty(iconRect) && !CGRectIsEmpty(labelRect)) contentRect = CGRectUnion(iconRect, labelRect);
+                else if (!CGRectIsEmpty(iconRect)) contentRect = iconRect;
+                else if (!CGRectIsEmpty(labelRect)) contentRect = labelRect;
+
+                CGFloat contentMidY = CGRectIsEmpty(contentRect) ? 25.5 : CGRectGetMidY(contentRect);
+                CGFloat dx = center - view.center.x;
+                CGFloat dy = CGRectGetMidY(frame) - (CGRectGetMinY(view.frame) + contentMidY);
+                CGFloat scale = 1.0;
+                CGFloat maxContentHeight = MAX(0, height - 12);
+                if (!CGRectIsEmpty(contentRect) && maxContentHeight > 0 && CGRectGetHeight(contentRect) > maxContentHeight) {
+                    scale = MAX(0.75, maxContentHeight / CGRectGetHeight(contentRect));
+                }
+                CATransform3D transform = original.CATransform3DValue;
+                if (scale < 0.999) {
+                    CGFloat cx = CGRectGetMidX(contentRect);
+                    CGFloat cy = contentMidY;
+                    CGFloat ox = CGRectGetMidX(view.bounds);
+                    CGFloat oy = CGRectGetMidY(view.bounds);
+                    transform = CATransform3DTranslate(transform, dx + (cx - ox) * (1.0 - scale), dy + (cy - oy) * (1.0 - scale), 0);
+                    transform = CATransform3DScale(transform, scale, scale, 1.0);
+                } else {
+                    transform = CATransform3DTranslate(transform, dx, dy, 0);
+                }
+                if (badgeView && badgeView.superview) {
+                    CGRect badgeRectInView = [view convertRect:badgeView.frame fromView:badgeView.superview];
+                    CGFloat renderedBadgeMinY = CGRectGetMinY(view.frame) + (CGRectGetMinY(badgeRectInView) - contentMidY) * scale + contentMidY + dy;
+                    CGFloat safeTopInBar = CGRectGetMinY(frame) + 2.5;
+                    if (renderedBadgeMinY < safeTopInBar - 0.5) {
+                        if (![state.badgeCenters objectForKey:badgeView]) {
+                            [state.badgeCenters setObject:[NSValue valueWithCGPoint:badgeView.center] forKey:badgeView];
+                        }
+                        CGFloat pushDown = (safeTopInBar - renderedBadgeMinY) / scale;
+                        CGPoint c = badgeView.center;
+                        c.y += pushDown;
+                        badgeView.center = c;
+                    }
+                }
+                view.layer.sublayerTransform = transform;
+            }
+        }
+        WCGHideForeignGlass(state,bar,state.plate);
+        if (state.plate.superview != bar) [bar insertSubview:state.plate atIndex:0];
+        if (!CGRectEqualToRect(state.plate.frame,frame)) state.plate.frame = frame;
+        CGFloat radius = height * 0.5;
+        state.plate.layer.cornerRadius = radius;
+        state.plate.layer.cornerCurve = kCACornerCurveContinuous;
+        BOOL dark = bar.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        state.blur.frame = state.plate.bounds;
+        state.blur.layer.cornerRadius = radius;
+        state.blur.clipsToBounds = state.blurAnimator != nil;
+        if (state.blurAnimator) {
+            UIColor *washColor = dark ? UIColor.blackColor : UIColor.whiteColor;
+            state.wash.frame = CGRectMake(CGRectGetMinX(bar.bounds),CGRectGetMinY(frame)-15.5,barWidth,barHeight-y+15.5);
+            state.wash.locations = @[@0.18296,@0.97128];
+            state.wash.colors = @[(id)[washColor colorWithAlphaComponent:0].CGColor,(id)[washColor colorWithAlphaComponent:0.6].CGColor];
+            if (state.wash != bar.layer.sublayers.firstObject) [bar.layer insertSublayer:state.wash atIndex:0];
+            state.rim.frame = CGRectInset(state.plate.bounds,-2,-2);
+            state.wash.opacity = opacity;
+            state.rim.alpha = opacity;
+            state.blur.hidden = solid || fraction == 0;
+            UIColor *neutral = [UIColor colorWithWhite:dark ? 0.12 : 1 alpha:1];
+            state.baseFill.frame = state.plate.bounds;
+            state.baseFill.layer.cornerRadius = radius;
+            state.baseFill.backgroundColor = [neutral colorWithAlphaComponent:solid ? 1 : opacity*opacity];
+        }
+        state.itemCount = count;
+        state.slotWidth = width;
+        state.slotStep = step;
+        NSUInteger selected = snapshot ? snapshot.selectedIndex : (custom ? custom.selectedIndex : [system.items indexOfObjectIdenticalTo:system.selectedItem]);
+        if (selected < count) {
+            NSUInteger physical = bar.effectiveUserInterfaceLayoutDirection == UIUserInterfaceLayoutDirectionRightToLeft ? count-1-selected : selected;
+            CGFloat x = 3 + physical * step;
+            CGRect target = CGRectMake(x,3,width,height-6);
+            CALayer *lens = state.selection.layer;
+            NSString *key = @"wc.selection.slide";
+            BOOL changed = state.displayedIndex != NSNotFound && state.displayedIndex != selected;
+            BOOL reduceMotion = UIAccessibilityIsReduceMotionEnabled();
+            if (!state.dragging && !state.settling) {
+                if (!CGRectEqualToRect(state.selection.frame,target)) {
+                    BOOL animating = [lens animationForKey:key] != nil;
+                    CGFloat start = lens.position.x;
+                    if (animating && lens.presentationLayer)
+                        start = lens.presentationLayer.position.x;
+                    BOOL hadSize = !CGRectIsEmpty(state.selection.bounds);
+                    BOOL slide = (changed || animating) && hadSize && !reduceMotion;
+                    state.selection.frame = target;
+                    if (slide && WCValue(WCDuration) > 0 && fabs(start - CGRectGetMidX(target)) > 0.5) {
+                        CABasicAnimation *motion = [CABasicAnimation animationWithKeyPath:@"position.x"];
+                        motion.fromValue = @(start);
+                        motion.toValue = @(CGRectGetMidX(target));
+                        motion.duration = WCValue(WCDuration);
+                        motion.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+                        [lens addAnimation:motion forKey:key];
+                    } else if (!animating || reduceMotion || WCValue(WCDuration) <= 0) {
+                        [lens removeAnimationForKey:key];
+                    }
+                }
+                if (reduceMotion) [lens removeAnimationForKey:key];
+                state.displayedIndex = selected;
+                state.selection.layer.cornerRadius = (height-6)/2;
+                state.selection.backgroundColor = [UIColor colorWithWhite:0 alpha:dark ? 0.4 : 15.0/255.0];
+            }
+            state.selection.hidden = NO;
+        } else {
+            if (count == 0) state.displayedIndex = NSNotFound;
+            state.selection.hidden = YES;
+        }
+    }];
+    state.updating = NO;
 }
 static void WCRefresh(void) { for (UIView *bar in WCBars.allObjects) WCLayout(bar); }
 static void WCRefreshAfterActivation(void) {
@@ -839,6 +1312,7 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
            fabs(page.size.height-height)*page.scale < 1;
 }
 
+
 @interface WCTabBarController : UITabBarController
 @property(nonatomic,readonly) UIView *tabBarView;
 @end
@@ -1009,10 +1483,7 @@ static char WCGSettingsSectionKey;
 %group WCGNativeDesign
 %hook UITabBar
 + (Class)_visualProviderClassForTabBar:(UITabBar *)bar {
-    // Experiment: give MMTabBar itself the floating (native glass) provider.
-    BOOL mmBar = [bar isKindOfClass:NSClassFromString(@"MMTabBar")] &&
-        [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
-    if (![bar isKindOfClass:WCGNativeTabBar.class] && !mmBar) return %orig;
+    if (![bar isKindOfClass:WCGNativeTabBar.class]) return %orig;
     // The factory selects the floating provider directly, without global UIKit design flags.
     Class factory = NSClassFromString(@"_UITabBarVisualProviderFactory");
     SEL sel = NSSelectorFromString(@"visualProviderClassForIdiom:");
