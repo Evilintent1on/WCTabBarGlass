@@ -457,47 +457,6 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     return YES;
 }
 
-static BOOL WCGIsBadgeLikeView(UIView *view) {
-    NSString *name = NSStringFromClass(view.class);
-    return [name rangeOfString:@"Badge" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [name rangeOfString:@"RedDot" options:NSCaseInsensitiveSearch].location != NSNotFound ||
-           [name rangeOfString:@"Unread" options:NSCaseInsensitiveSearch].location != NSNotFound;
-}
-
-static void WCGInspectFallback(UIView *root, UIView *current, UIView *skipBadge, NSString *expectedTitle,
-                               UILabel *__strong *titleLabel, UIView *__strong *iconView, CGRect *iconRect, UIView *__strong *badgeView) {
-    CGFloat rootMidX = CGRectGetMidX(root.bounds);
-    for (UIView *child in current.subviews) {
-        if (child == skipBadge || WCGIsBadgeLikeView(child)) {
-            if (!*badgeView && !child.hidden && child.alpha >= 0.01 && !CGRectIsEmpty(child.frame)) *badgeView = child;
-            continue;
-        }
-        if (child.hidden || child.alpha < 0.01 || CGRectIsEmpty(child.frame)) continue;
-        CGRect rect = [root convertRect:child.frame fromView:current];
-        if ([child isKindOfClass:UILabel.class]) {
-            UILabel *label = (UILabel *)child;
-            if (!*titleLabel && expectedTitle.length > 0 && [label.text isEqualToString:expectedTitle]) {
-                *titleLabel = label;
-            }
-            continue;
-        }
-        if ([child isKindOfClass:UIImageView.class]) {
-            UIImageView *imgView = (UIImageView *)child;
-            CGFloat w = CGRectGetWidth(rect), h = CGRectGetHeight(rect);
-            BOOL centered = fabs(CGRectGetMidX(rect) - rootMidX) <= 8.0;
-            if (centered && imgView.image && w >= 16 && h >= 16 && w <= CGRectGetWidth(root.bounds) * 0.85 &&
-                fabs(w - h) <= MAX(w, h) * 0.45) {
-                if (CGRectIsEmpty(*iconRect) || w * h > CGRectGetWidth(*iconRect) * CGRectGetHeight(*iconRect)) {
-                    *iconView = child;
-                    *iconRect = rect;
-                }
-            }
-            continue;
-        }
-        WCGInspectFallback(root, child, skipBadge, expectedTitle, titleLabel, iconView, iconRect, badgeView);
-    }
-}
-
 static void WCLayout(UIView *bar);
 
 @implementation WCGlassState (WCGDrag)
