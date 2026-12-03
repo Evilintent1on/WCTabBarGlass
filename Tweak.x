@@ -1009,7 +1009,10 @@ static char WCGSettingsSectionKey;
 %group WCGNativeDesign
 %hook UITabBar
 + (Class)_visualProviderClassForTabBar:(UITabBar *)bar {
-    if (![bar isKindOfClass:WCGNativeTabBar.class]) return %orig;
+    // Experiment: give MMTabBar itself the floating (native glass) provider.
+    BOOL mmBar = [bar isKindOfClass:NSClassFromString(@"MMTabBar")] &&
+        [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
+    if (![bar isKindOfClass:WCGNativeTabBar.class] && !mmBar) return %orig;
     // The factory selects the floating provider directly, without global UIKit design flags.
     Class factory = NSClassFromString(@"_UITabBarVisualProviderFactory");
     SEL sel = NSSelectorFromString(@"visualProviderClassForIdiom:");
