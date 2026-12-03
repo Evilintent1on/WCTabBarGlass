@@ -113,20 +113,41 @@ static NSString *WCDisplay(WCParameter p, CGFloat value) {
     return [NSString stringWithFormat:@"%.0f pt",value];
 }
 static void WCRefresh(void);
+// Diagnostic build: records which path each bar takes, shown in settings.
+static NSMutableArray<NSString *> *WCGDiagLines;
+static NSMutableSet<NSString *> *WCGDiagSeen;
+static void WCGDiag(NSString *key, NSString *line) {
+    if (!WCGDiagLines) {
+        WCGDiagLines = [NSMutableArray array];
+        WCGDiagSeen = [NSMutableSet set];
+        [WCGDiagLines addObject:[@"iOS " stringByAppendingString:NSProcessInfo.processInfo.operatingSystemVersionString]];
+    }
+    if (key && [WCGDiagSeen containsObject:key]) return;
+    if (key) [WCGDiagSeen addObject:key];
+    if (WCGDiagLines.count < 60) [WCGDiagLines addObject:line];
+}
 @interface WCGlassSettings : UITableViewController
 @end
 @implementation WCGlassSettings
 - (instancetype)init { return [self initWithStyle:UITableViewStyleInsetGrouped]; }
 - (void)viewDidLoad { [super viewDidLoad]; self.title = @"微信底栏玻璃"; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 2) return MAX(1, (NSInteger)WCGDiagLines.count);
     return section ? WCGAboutRowCount : WCParameterCount+3;
 }
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section ? @"关于与支持" : @"外观"; }
-- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterView() : nil; }
-- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section ? WCGAboutFooterHeight() : 12; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return section == 2 ? @"诊断" : (section ? @"关于与支持" : @"外观"); }
+- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section { return section == 1 ? WCGAboutFooterView() : nil; }
+- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section { return section == 1 ? WCGAboutFooterHeight() : 12; }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)index {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:index.section == 1 ? UITableViewCellStyleValue1 : UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    if (index.section == 2) {
+        cell.textLabel.text = WCGDiagLines.count ? WCGDiagLines[index.row] : @"（暂无记录，先回主界面切几个 tab 再进来）";
+        cell.textLabel.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+        cell.textLabel.numberOfLines = 0;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
     if (index.section) {
         cell.textLabel.text = WCGAboutTitle(index.row);
         cell.detailTextLabel.text = WCGAboutSubtitle(index.row);
@@ -182,7 +203,7 @@ static void WCRefresh(void);
         WCRefresh();
         [tableView reloadData];
     }
-    if (index.section) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
+    if (index.section == 1) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
 }
 @end
 
@@ -340,22 +361,6 @@ static UIImage *WCGNormalizeTabIcon(UIImage *image, CGFloat maxDimension, NSMapT
 }
 
 static char WCNativeBridgeKey;
-// On 8.0.79 the WCTabBarView host and an MMTabBar occupy the same bar area:
-// the host gets the native bridge while the MMTabBar would draw the
-// low-system plate on top of it. Track live bridges so the plate can stand
-// down whenever the native glass is already showing in the same window.
-static NSHashTable<UIView *> *WCGNativeHosts;
-static void WCGNoteNativeHost(UIView *host, BOOL active) {
-    if (!host) return;
-    if (!WCGNativeHosts) WCGNativeHosts = [NSHashTable weakObjectsHashTable];
-    if (active) [WCGNativeHosts addObject:host]; else [WCGNativeHosts removeObject:host];
-}
-static BOOL WCGNativeActiveInWindow(UIWindow *window) {
-    if (!window) return NO;
-    for (UIView *host in WCGNativeHosts.allObjects)
-        if (host.window == window && objc_getAssociatedObject(host, &WCNativeBridgeKey)) return YES;
-    return NO;
-}
 @interface WCGSystemTabs : NSObject <UITabBarDelegate>
 @property(nonatomic,weak) WCTabBarView *host;
 @property(nonatomic,strong) WCGNativeTabBar *bar;
@@ -449,6 +454,14 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
                  host.items.count > 0 && host.items.count <= 5 &&
                  host.tabBarItemCount == (NSInteger)host.items.count &&
                  host.selectedIndex < host.items.count && !CGRectIsEmpty(host.bounds);
+    WCGDiag([NSString stringWithFormat:@"bridge-%p", (void *)host],
+        [NSString stringWithFormat:@"bridge ready=%@ iOS26=%@ iv=%d tc=%d items=%@ tbc=%@ sel=%@",
+            ready ? @"Y" : @"N", isIOS26 ? @"Y" : @"N",
+            [host respondsToSelector:@selector(itemViewAtIndex:)],
+            [host respondsToSelector:@selector(onItemViewTouchUpInside:)],
+            [host respondsToSelector:@selector(items)] ? @([host.items count]) : @"-",
+            [host respondsToSelector:@selector(tabBarItemCount)] ? @(host.tabBarItemCount) : @"-",
+            [host respondsToSelector:@selector(selectedIndex)] ? @(host.selectedIndex) : @"-"]);
     if (!ready) {
         if (bridge) {
             bridge.refreshing = YES;
@@ -456,7 +469,6 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
             for (UIView *v in bridge.hidden) v.hidden = [bridge.hidden objectForKey:v].boolValue;
             host.backgroundColor = bridge.background;
             objc_setAssociatedObject(host,&WCNativeBridgeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            WCGNoteNativeHost(host, NO);
         }
         return YES;
     }
@@ -498,7 +510,7 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
         [bridge refresh];
     }
     bridge.refreshing = NO;
-    WCGNoteNativeHost(host, YES);
+    WCGDiag([NSString stringWithFormat:@"bridgeon-%p", (void *)host], @"bridge ON");
     return YES;
 }
 
@@ -770,8 +782,19 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
                    ![custom respondsToSelector:@selector(selectedIndex)] ||
                    ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
+    {
+        NSString *barKey = [NSString stringWithFormat:@"bar-%p", (void *)bar];
+        WCGDiag(barKey, [NSString stringWithFormat:@"%@ %@ sup=%@>%@ en=%@",
+            NSStringFromClass(bar.class), NSStringFromCGRect(bar.bounds),
+            NSStringFromClass(bar.superview.class), NSStringFromClass(bar.superview.superview.class),
+            enabled ? @"Y" : @"N"]);
+        if (custom) WCGDiag([barKey stringByAppendingString:@"-gate"],
+            [NSString stringWithFormat:@"gate items=%d tbc=%d sel=%d bg=%d",
+                [custom respondsToSelector:@selector(items)], [custom respondsToSelector:@selector(tabBarItemCount)],
+                [custom respondsToSelector:@selector(selectedIndex)], [custom respondsToSelector:@selector(backgroundContentView)]]);
+    }
     if (custom && WCGSystemLayout(custom,enabled)) return;
-    if (!enabled || (!custom && WCGNativeActiveInWindow(bar.window))) {
+    if (!enabled) {
         if (!state) return;
         state.updating = YES;
         system.standardAppearance = state.appearance;
@@ -1012,6 +1035,8 @@ static void WCLayout(UIView *bar) {
                 view.layer.sublayerTransform = transform;
             }
         }
+        WCGDiag([NSString stringWithFormat:@"plate-%p", (void *)bar],
+            [NSString stringWithFormat:@"plate drawn on %@", NSStringFromClass(bar.class)]);
         if (state.plate.superview != bar) [bar insertSubview:state.plate atIndex:0];
         if (!CGRectEqualToRect(state.plate.frame,frame)) state.plate.frame = frame;
         CGFloat radius = height * 0.5;
