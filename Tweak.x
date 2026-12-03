@@ -23,11 +23,6 @@ static NSHashTable<UIView *> *WCBars;
 @end
 
 extern const unsigned char WCRimStart[], WCRimEnd[];
-static UIImageView *WCArtwork(const unsigned char *start, const unsigned char *end, CGFloat cap) {
-    NSData *data = [NSData dataWithBytesNoCopy:(void *)start length:(uintptr_t)end-(uintptr_t)start freeWhenDone:NO];
-    UIImage *image = [UIImage imageWithData:data scale:3];
-    return [[UIImageView alloc] initWithImage:[image resizableImageWithCapInsets:UIEdgeInsetsMake(0,cap,0,cap) resizingMode:UIImageResizingModeStretch]];
-}
 
 static void WCStopBlurAnimator(UIViewPropertyAnimator *animator) {
     if (animator.state == UIViewAnimatingStateActive) [animator stopAnimation:YES];
@@ -75,23 +70,6 @@ static void WCInvalidateBlur(WCGlassState *state) {
     if (!state.wash) return;
     WCStopBlurAnimator(state.blurAnimator);
     state.blurAnimator = nil;
-}
-
-static void WCUpdateBlur(WCGlassState *state, CGFloat fraction) {
-    if (!state.wash) return;
-    BOOL rebuild = !state.blurAnimator || state.blurAnimator.state != UIViewAnimatingStateActive;
-    if (rebuild) {
-        WCInvalidateBlur(state);
-        UIVisualEffectView *blurView = state.blur;
-        blurView.effect = nil;
-        UIViewPropertyAnimator *animator = [[UIViewPropertyAnimator alloc] initWithDuration:1 curve:UIViewAnimationCurveLinear animations:^{
-            blurView.effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial];
-        }];
-        animator.pausesOnCompletion = YES;
-        [animator pauseAnimation];
-        state.blurAnimator = animator;
-    }
-    if (rebuild || state.blurAnimator.fractionComplete != fraction) state.blurAnimator.fractionComplete = fraction;
 }
 
 typedef NS_ENUM(NSInteger, WCParameter) { WCDuration, WCTransparency, WCBlur, WCParameterCount };
@@ -185,11 +163,6 @@ static void WCRefresh(void);
     if (index.section) WCGAboutHandleTapFromView(index.row,self,[tableView cellForRowAtIndexPath:index]);
 }
 @end
-
-static void WCHideDecoration(WCGlassState *state, UIView *view) {
-    if (![state.backgrounds objectForKey:view]) [state.backgrounds setObject:@(view.hidden) forKey:view];
-    if (!view.hidden) view.hidden = YES;
-}
 
 // Check plugin-owned entry points only. Host and other tweak implementations may change independently.
 static BOOL WCSettingsMethodsAreLocal(void) {
@@ -525,47 +498,6 @@ static void WCGInspectFallback(UIView *root, UIView *current, UIView *skipBadge,
     }
 }
 
-static void WCGInspectItemContent(UIView *root, NSString *expectedTitle,
-                                  UILabel *__strong *titleLabel, UIView *__strong *iconView, CGRect *iconRect, UIView *__strong *badgeOut) {
-    UIView *inner = root;
-    SEL itemViewSel = NSSelectorFromString(@"itemView");
-    if ([root respondsToSelector:itemViewSel]) {
-        id candidate = ((id (*)(id, SEL))objc_msgSend)(root, itemViewSel);
-        if ([candidate isKindOfClass:UIView.class]) inner = candidate;
-    }
-    UIView *badgeView = nil;
-    SEL badgeSel = NSSelectorFromString(@"badgeView");
-    if ([inner respondsToSelector:badgeSel]) {
-        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, badgeSel);
-        if ([candidate isKindOfClass:UIView.class]) badgeView = candidate;
-    }
-    if (badgeView && !badgeView.hidden && badgeView.alpha >= 0.01 && !CGRectIsEmpty(badgeView.frame)) {
-        *badgeOut = badgeView;
-    }
-    SEL textLabelSel = NSSelectorFromString(@"textLabel");
-    if ([inner respondsToSelector:textLabelSel]) {
-        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, textLabelSel);
-        if ([candidate isKindOfClass:UILabel.class]) {
-            *titleLabel = (UILabel *)candidate;
-        }
-    }
-    for (NSString *selName in @[@"customIconView", @"imageView"]) {
-        SEL iconSel = NSSelectorFromString(selName);
-        if (![inner respondsToSelector:iconSel]) continue;
-        id candidate = ((id (*)(id, SEL))objc_msgSend)(inner, iconSel);
-        if (![candidate isKindOfClass:UIView.class]) continue;
-        UIView *candidateView = (UIView *)candidate;
-        if (candidateView == badgeView || candidateView.hidden || candidateView.alpha < 0.01 || CGRectIsEmpty(candidateView.frame) || !candidateView.superview) continue;
-        if ([candidateView isKindOfClass:UIImageView.class] && !((UIImageView *)candidateView).image) continue;
-        *iconView = candidateView;
-        *iconRect = [root convertRect:candidateView.frame fromView:candidateView.superview];
-        break;
-    }
-    if (!*titleLabel || CGRectIsEmpty(*iconRect) || !*badgeOut) {
-        WCGInspectFallback(root, inner, badgeView, expectedTitle, titleLabel, iconView, iconRect, badgeOut);
-    }
-}
-
 static void WCLayout(UIView *bar);
 
 @implementation WCGlassState (WCGDrag)
@@ -744,7 +676,6 @@ static void WCLayout(UIView *bar);
 static void WCLayout(UIView *bar) {
     WCTabBarView *custom = [bar isKindOfClass:NSClassFromString(@"WCTabBarView")] ? (WCTabBarView *)bar : nil;
     UITabBar *system = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
-    WCBarSnapshotContext *snapshot = objc_getAssociatedObject(bar,&WCBarSnapshotKey);
     WCGlassState *state = objc_getAssociatedObject(bar, &WCStateKey);
     if (state.updating) return;
     BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:WCEnabled] && WCSettingsMethodsAreLocal();
@@ -948,7 +879,6 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
     return page && width > 0 && height > 0 && fabs(page.size.width-width)*page.scale < 1 &&
            fabs(page.size.height-height)*page.scale < 1;
 }
-
 
 @interface WCTabBarController : UITabBarController
 @property(nonatomic,readonly) UIView *tabBarView;
