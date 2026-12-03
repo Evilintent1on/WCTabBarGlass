@@ -8,7 +8,6 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "WCGAboutSection.h"
-#import "WCGCompatibility79.h"
 
 static NSString *const WCEnabled = @"com.mjh.wctabbarglass.enabled";
 static NSString *const WCHideLargeText = @"com.mjh.wctabbarglass.hideLargeText";
@@ -428,7 +427,7 @@ static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     if (bridge.refreshing) return YES;
     BOOL isIOS26 = NO;
     if (@available(iOS 26.0, *)) isIOS26 = YES;
-    if (!isIOS26 || !WCG79NativeDesignReady) return NO;
+    if (!isIOS26) return NO;
     BOOL ready = enabled && [host respondsToSelector:@selector(itemViewAtIndex:)] &&
                  [host respondsToSelector:@selector(onItemViewTouchUpInside:)] &&
                  host.items.count > 0 && host.items.count <= 5 &&
@@ -754,6 +753,9 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(selectedIndex)] ||
                    ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
     if (custom && WCGSystemLayout(custom,enabled)) return;
+    // Old-iOS compatibility removed: no stand-alone plate fallback.
+    // Bars the native iOS 26 bridge does not handle keep the stock look.
+    enabled = NO;
     if (!enabled) {
         if (!state) return;
         state.updating = YES;
@@ -1092,7 +1094,6 @@ static void WCRefreshAfterActivation(void) {
 }
 @end
 
-%group WCG79Navigation
 %hook MMUINavigationController
 - (void)pushViewController:(UIViewController *)controller animated:(BOOL)animated {
     UINavigationController *destination = WCGRewardDestination(controller);
@@ -1102,7 +1103,6 @@ static void WCRefreshAfterActivation(void) {
     }
     %orig;
 }
-%end
 %end
 
 static void WCConnectBar(UIView *bar) {
@@ -1239,12 +1239,10 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
 }
 
 
-// 8.0.79: compatibility forwarding does not change the real superclass.
-@interface WCTabBarController : UIViewController
+@interface WCTabBarController : UITabBarController
 @property(nonatomic,readonly) UIView *tabBarView;
 @end
 
-%group WCG79Controller
 %hook WCTabBarController
 - (void)prepareTabBarForTransition:(id)transition {
     // The live bar still has its settled backdrop before WeChat swaps in its copies.
@@ -1257,7 +1255,6 @@ static BOOL WCGPageFits(UIImage *page, CGFloat width, CGFloat height) {
         objc_setAssociatedObject(transition,&WCPreparedTabBarImageKey,image,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
 }
-%end
 %end
 
 static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requestedBar) {
@@ -1280,16 +1277,13 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     }
     return WCCaptureCompositedBar(requestedBar);
 }
-%group WCG79Snapshot
 %hook CUtility
 + (UIImage *)snapshotForUIView:(UIView *)view opaque:(BOOL)opaque checkCustomImpl:(BOOL)checkCustomImpl renderWithLayer:(BOOL)renderWithLayer {
     UIImage *image = objc_getAssociatedObject(view,&WCCompositedSnapshotKey) ?: WCCaptureCompositedBar(view);
     return image ?: %orig;
 }
 %end
-%end
 
-%group WCG79ChatPush
 %hook ChatBotPushAnimator
 - (void)animateTransition:(id<UIViewControllerContextTransitioning>)transition {
     UIViewController *controller = [transition viewControllerForKey:UITransitionContextToViewControllerKey];
@@ -1313,9 +1307,7 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     }
 }
 %end
-%end
 
-%group WCG79ChatComposite
 %hook ChatBotTransitionAnimatorHelper
 + (UIImage *)buildFakeSnapshotImageWithContent:(UIImage *)content navBarSnapshot:(UIImage *)nav
                                    navBarFrame:(CGRect)frame tabBarSnapshot:(UIImage *)tab
@@ -1327,9 +1319,7 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     return %orig(content,nav,frame,prepared ?: tab,width,height);
 }
 %end
-%end
 
-%group WCG79CustomBar
 %hook WCTabBarView
 - (void)didMoveToWindow { %orig; WCConnectBar((UIView *)self); }
 - (void)layoutSubviews { %orig; WCLayout((UIView *)self); }
@@ -1338,9 +1328,7 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
     return WCPrepareBarSnapshot(%orig, (UIView *)self);
 }
 %end
-%end
 
-%group WCG79LegacyBar
 %hook MMTabBar
 - (void)didMoveToWindow { %orig; WCConnectBar((UIView *)self); }
 - (void)layoutSubviews { %orig; WCLayout((UITabBar *)self); }
@@ -1348,7 +1336,6 @@ static UIImage *WCCaptureSidebarBar(UITabBarController *controller, UIView *requ
 - (UIView *)snapshotViewAfterScreenUpdates:(BOOL)afterUpdates {
     return WCPrepareBarSnapshot(%orig, (UIView *)self);
 }
-%end
 %end
 
 static BOOL WCRegisterSettings(void) {
@@ -1381,7 +1368,6 @@ static BOOL WCRegisterSettings(void) {
 
 static char WCGSettingsSectionKey;
 
-%group WCG79Settings
 %hook NewSettingViewController
 - (void)reloadTableData {
     %orig;
@@ -1419,7 +1405,6 @@ static char WCGSettingsSectionKey;
     if (![nav.topViewController isKindOfClass:WCGlassSettings.class]) [nav pushViewController:[WCGlassSettings new] animated:YES];
 }
 %end
-%end
 
 %group WCGNativeDesign
 %hook UITabBar
@@ -1442,51 +1427,10 @@ static char WCGSettingsSectionKey;
     int keys[] = {CTL_KERN,KERN_PROC,KERN_PROC_PID,getpid()};
     size_t length = sizeof(process);
     if (sysctl(keys,4,&process,&length,NULL,0) == 0 && (process.kp_proc.p_flag & P_TRACED)) return;
-    // Initialize only real methods with the 8.0.79 ABI; optional hooks fail closed.
-    BOOL WCG79NavigationReady = WCG79MethodMatches(NSClassFromString(@"MMUINavigationController"), NO, @selector(pushViewController:animated:), @encode(void), 2, @encode(id), @encode(BOOL));
-    if (WCG79NavigationReady) { %init(WCG79Navigation); }
-    WCG79LogGroup(@"MMUINavigationController", WCG79NavigationReady);
-    BOOL WCG79ControllerReady = WCG79MethodMatches(NSClassFromString(@"WCTabBarController"), NO, @selector(prepareTabBarForTransition:), @encode(void), 1, @encode(id)) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarController"), NO, @selector(tabBarView), @encode(id), 0);
-    if (WCG79ControllerReady) { %init(WCG79Controller); }
-    WCG79LogGroup(@"WCTabBarController", WCG79ControllerReady);
-    BOOL WCG79SnapshotReady = WCG79MethodMatches(NSClassFromString(@"CUtility"), YES, @selector(snapshotForUIView:opaque:checkCustomImpl:renderWithLayer:), @encode(id), 4, @encode(id), @encode(BOOL), @encode(BOOL), @encode(BOOL));
-    if (WCG79SnapshotReady) { %init(WCG79Snapshot); }
-    WCG79LogGroup(@"CUtility", WCG79SnapshotReady);
-    BOOL WCG79ChatPushReady = WCG79MethodMatches(NSClassFromString(@"ChatBotPushAnimator"), NO, @selector(animateTransition:), @encode(void), 1, @encode(id));
-    if (WCG79ChatPushReady) { %init(WCG79ChatPush); }
-    WCG79LogGroup(@"ChatBotPushAnimator", WCG79ChatPushReady);
-    BOOL WCG79ChatCompositeReady = WCG79MethodMatches(NSClassFromString(@"ChatBotTransitionAnimatorHelper"), YES, @selector(buildFakeSnapshotImageWithContent:navBarSnapshot:navBarFrame:tabBarSnapshot:pageWidth:pageHeight:), @encode(id), 6, @encode(id), @encode(id), @encode(CGRect), @encode(id), @encode(CGFloat), @encode(CGFloat));
-    if (WCG79ChatCompositeReady) { %init(WCG79ChatComposite); }
-    WCG79LogGroup(@"ChatBotTransitionAnimatorHelper", WCG79ChatCompositeReady);
-    BOOL WCG79CustomBarReady = WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(didMoveToWindow), @encode(void), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(layoutSubviews), @encode(void), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(setSelectedIndex:), @encode(void), 1, @encode(NSUInteger)) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(snapshotViewAfterScreenUpdates:), @encode(id), 1, @encode(BOOL)) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(items), @encode(id), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(tabBarItemCount), @encode(NSInteger), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(selectedIndex), @encode(NSUInteger), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(backgroundContentView), @encode(id), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(itemViewAtIndex:), @encode(id), 1, @encode(NSUInteger)) &&
-        WCG79MethodMatches(NSClassFromString(@"WCTabBarView"), NO, @selector(onItemViewTouchUpInside:), @encode(void), 1, @encode(id));
-    if (WCG79CustomBarReady) { %init(WCG79CustomBar); }
-    WCG79LogGroup(@"WCTabBarView", WCG79CustomBarReady);
-    BOOL WCG79LegacyBarReady = WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(didMoveToWindow), @encode(void), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(layoutSubviews), @encode(void), 0) &&
-        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(setSelectedItem:), @encode(void), 1, @encode(id)) &&
-        WCG79MethodMatches(NSClassFromString(@"MMTabBar"), NO, @selector(snapshotViewAfterScreenUpdates:), @encode(id), 1, @encode(BOOL));
-    if (WCG79LegacyBarReady) { %init(WCG79LegacyBar); }
-    WCG79LogGroup(@"MMTabBar", WCG79LegacyBarReady);
-    BOOL WCG79SettingsReady = WCG79MethodMatches(NSClassFromString(@"NewSettingViewController"), NO, @selector(reloadTableData), @encode(void), 0);
-    if (WCG79SettingsReady) { %init(WCG79Settings); }
-    WCG79LogGroup(@"NewSettingViewController", WCG79SettingsReady);
     if (@available(iOS 26.0,*)) {
-        WCG79NativeDesignReady =
-            WCG79MethodMatches(UITabBar.class, YES, @selector(_visualProviderClassForTabBar:), @encode(Class), 1, @encode(id)) &&
-            WCG79MethodMatches(NSClassFromString(@"_UITabBarVisualProviderFactory"), YES, NSSelectorFromString(@"visualProviderClassForIdiom:"), @encode(Class), 1, @encode(NSInteger));
-        if (WCG79NativeDesignReady) { %init(WCGNativeDesign); }
+        %init(WCGNativeDesign);
     }
-    WCG79LogGroup(@"UIKit native glass (otherwise use existing blur fallback)", WCG79NativeDesignReady);
+    %init;
     [NSNotificationCenter.defaultCenter addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
         WCRefreshAfterActivation();
     }];
