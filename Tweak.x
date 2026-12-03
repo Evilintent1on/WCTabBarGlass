@@ -17,6 +17,12 @@ static BOOL WCGDedupeEnabled(void) {
     id saved = [NSUserDefaults.standardUserDefaults objectForKey:WCDEDUPE];
     return saved ? [saved boolValue] : YES;
 }
+static NSString *const WCHIDEFOREIGN = @"com.mjh.wctabbarglass.hideForeignGlass";
+// v2：默认关闭。仅当"宿主自带玻璃在插件透明化后显形"造成重复时才手动开启，
+// 避免误伤原生液态玻璃效果。
+static BOOL WCGHideForeignEnabled(void) {
+    return [NSUserDefaults.standardUserDefaults boolForKey:WCHIDEFOREIGN];
+}
 static char WCStateKey, WCGestureKey, WCBarSnapshotKey, WCCompositedSnapshotKey;
 static NSHashTable<UIView *> *WCBars;
 
@@ -491,18 +497,24 @@ static CGRect WCGSystemBarFrame(CGRect hostBounds, UIEdgeInsets insets) {
     return CGRectMake(0, CGRectGetHeight(hostBounds) - height, CGRectGetWidth(hostBounds), height);
 }
 
+static BOOL WCGNativeSupported(void) {
+    if (@available(iOS 26.0, *)) return YES;
+    return NO;
+}
+// 原生液态玻璃路径可用性判定：去重仲裁与 WCGSystemLayout 共用同一标准，避免两处判断不一致
+static BOOL WCGSystemLayoutReady(WCTabBarView *host, BOOL enabled) {
+    return WCGNativeSupported() && enabled &&
+           [host respondsToSelector:@selector(itemViewAtIndex:)] &&
+           [host respondsToSelector:@selector(onItemViewTouchUpInside:)] &&
+           host.items.count > 0 && host.items.count <= 5 &&
+           host.tabBarItemCount == (NSInteger)host.items.count &&
+           host.selectedIndex < host.items.count && !CGRectIsEmpty(host.bounds);
+}
 static BOOL WCGSystemLayout(WCTabBarView *host, BOOL enabled) {
     WCGSystemTabs *bridge = objc_getAssociatedObject(host,&WCNativeBridgeKey);
     if (bridge.refreshing) return YES;
-    BOOL isIOS26 = NO;
-    if (@available(iOS 26.0, *)) isIOS26 = YES;
-    if (!isIOS26) return NO;
-    BOOL ready = enabled && [host respondsToSelector:@selector(itemViewAtIndex:)] &&
-                 [host respondsToSelector:@selector(onItemViewTouchUpInside:)] &&
-                 host.items.count > 0 && host.items.count <= 5 &&
-                 host.tabBarItemCount == (NSInteger)host.items.count &&
-                 host.selectedIndex < host.items.count && !CGRectIsEmpty(host.bounds);
-    if (!ready) {
+    if (!WCGNativeSupported()) return NO;
+    if (!WCGSystemLayoutReady(host,enabled)) {
         if (bridge) {
             bridge.refreshing = YES;
             [bridge.bar removeFromSuperview];
@@ -822,22 +834,23 @@ static void WCLayout(UIView *bar) {
                    ![custom respondsToSelector:@selector(tabBarItemCount)] ||
                    ![custom respondsToSelector:@selector(selectedIndex)] ||
                    ![custom respondsToSelector:@selector(backgroundContentView)])) enabled = NO;
-    // —— 8.0.79 双层胶囊修复：单实例仲裁。
-    // 只允许一个真实底栏（非转场快照）持有玻璃装饰：内层重复 bar 直接拆除，
-    // 已有可见底栏时本 bar 让位，脱离 window 的陈旧 bar 被清理。 ——
+    // —— 8.0.79 双层胶囊修复 v2：原生液态玻璃优先 ——
+    // WCTabBarView 能走系统液态玻璃路径时，其余一切装饰（MMTabBar 的仿玻璃 plate）
+    // 都视为重复层直接拆除，原生桥必定建立；只有 plate 路径可用时才让位给已有装饰。
     if (enabled && !snapshot && WCGDedupeEnabled()) {
+        BOOL nativeCandidate = custom && bar.window && WCGSystemLayoutReady(custom,enabled);
         for (UIView *other in WCBars.allObjects) {
             if (other == bar) continue;
             if (objc_getAssociatedObject(other,&WCBarSnapshotKey)) continue;
             BOOL otherNative = objc_getAssociatedObject(other,&WCNativeBridgeKey) != nil;
             if (!otherNative && !objc_getAssociatedObject(other,&WCStateKey)) continue;
-            if ([other isDescendantOfView:bar]) {
+            if (nativeCandidate) {
                 if (otherNative) WCGTearDownBridge((WCTabBarView *)other);
                 else WCGRestoreBar(other);
-                NSLog(@"[WCTabBarGlass] 去重：拆除内层重复底栏 %@",NSStringFromClass(other.class));
+                NSLog(@"[WCTabBarGlass] 去重：为原生液态玻璃拆除重复底栏 %@",NSStringFromClass(other.class));
                 continue;
             }
-            if (other.window) {
+            if (other.window || [bar isDescendantOfView:other]) {
                 if (objc_getAssociatedObject(bar,&WCStateKey)) WCGRestoreBar(bar);
                 if (custom && objc_getAssociatedObject(bar,&WCNativeBridgeKey)) WCGTearDownBridge(custom);
                 return;
@@ -1070,7 +1083,7 @@ static void WCLayout(UIView *bar) {
                 view.layer.sublayerTransform = transform;
             }
         }
-        WCGHideForeignGlass(state,bar,state.plate);
+        if (WCGHideForeignEnabled()) WCGHideForeignGlass(state,bar,state.plate);
         if (state.plate.superview != bar) [bar insertSubview:state.plate atIndex:0];
         if (!CGRectEqualToRect(state.plate.frame,frame)) state.plate.frame = frame;
         CGFloat radius = height * 0.5;
