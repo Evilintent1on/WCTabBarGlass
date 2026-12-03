@@ -207,7 +207,7 @@ static void WCGRestoreBar(UIView *bar) {
     UITabBar *system = [bar isKindOfClass:UITabBar.class] ? (UITabBar *)bar : nil;
     state.updating = YES;
     if (system) system.standardAppearance = state.appearance;
-    if (system && @available(iOS 15.0,*)) system.scrollEdgeAppearance = state.scrollAppearance;
+    if (@available(iOS 15.0,*)) system.scrollEdgeAppearance = state.scrollAppearance;
     bar.backgroundColor = state.background;
     for (UIView *view in state.backgrounds) view.hidden = [state.backgrounds objectForKey:view].boolValue;
     for (UIView *icon in state.iconTransforms) icon.transform = [state.iconTransforms objectForKey:icon].CGAffineTransformValue;
